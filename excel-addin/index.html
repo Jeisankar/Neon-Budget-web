@@ -1546,9 +1546,9 @@
       const strip = document.getElementById('connectedWorkbooksStrip');
       const badgesContainer = document.getElementById('connectedWorkbooksBadges');
       const countBadge = document.getElementById('attachedFilesCountBadge');
-      // Show explicitly attached spreadsheets AND documents (PDF, Word, Text, Images)
+      // Show ONLY pending (not yet sent) attachments in the composer strip — cleared immediately on send!
       const attachedWbNames = Object.keys(appState.externalWorkbooks).filter(
-        name => appState.externalWorkbooks[name] && String(appState.externalWorkbooks[name].source || '').startsWith('Attached ')
+        name => appState.externalWorkbooks[name] && String(appState.externalWorkbooks[name].source || '').startsWith('Attached ') && !appState.externalWorkbooks[name].consumedInComposer
       );
       const attachedDocNames = Object.keys(appState.attachedDocuments || {});
       const totalCount = attachedWbNames.length + attachedDocNames.length;
@@ -5181,7 +5181,13 @@
       appState.currentSessionTitle = 'New conversation';
       appState.conversationHistory = [];
       appState.renderedCards = [];
-      Object.values(appState.attachedDocuments || {}).forEach(d => { d.sentToModel = false; });
+      appState.attachedDocuments = {};
+      Object.keys(appState.externalWorkbooks || {}).forEach(name => {
+        if (appState.externalWorkbooks[name] && String(appState.externalWorkbooks[name].source || '').startsWith('Attached ')) {
+          delete appState.externalWorkbooks[name];
+        }
+      });
+      renderConnectedWorkbooksStrip();
       appState.sessionAutoApproveEdits = false;
 
       const chatLog = document.getElementById('chatLog');
@@ -6400,17 +6406,13 @@
         appState.currentSessionTitle = userPrompt.slice(0, 44);
       }
 
-      if (!isRetry) {
-        appendLogCard({
-          role: 'user',
-          title: 'YOU',
-          bodyHtml: escapeHtml(userPrompt),
-          rawText: userPrompt,
-          badgeText: appState.officeHost || 'Preview',
-          badgeColor: 'text-neon-cyan'
-        });
-      }
+      // Capture all pending attachments for THIS single turn ONLY (strictly one-shot upload)
+      const pendingDocs = Object.values(appState.attachedDocuments || {});
+      const pendingWbNames = Object.keys(appState.externalWorkbooks || {}).filter(
+        name => appState.externalWorkbooks[name] && String(appState.externalWorkbooks[name].source || '').startsWith('Attached ') && !appState.externalWorkbooks[name].consumedInComposer
+      );
 
+      // Compute Auto-Router decision BEFORE clearing pending attachments so document uploads route accurately
       const apiKey = document.getElementById('apiKeyInput').value.trim();
       let selectedModelRaw = document.getElementById('modelSelect').value.trim();
       let modelId = selectedModelRaw;
@@ -6430,10 +6432,54 @@
         appState.lastRoutedModelId = modelId;
       }
 
+      // Build visible uploaded attachment chips for the YOU chat bubble & chat history record
+      const uploadedMetaList = [];
+      for (const doc of pendingDocs) {
+        const icon = doc.kind === 'pdf' ? '📄' : doc.kind === 'docx' ? '📝' : doc.kind === 'image' ? '🖼️' : '📃';
+        uploadedMetaList.push({ icon, name: doc.name, detail: `${doc.sizeKb} KB` });
+      }
+      for (const wbName of pendingWbNames) {
+        const wb = appState.externalWorkbooks[wbName];
+        const sheetCnt = wb && wb.sheets ? Object.keys(wb.sheets).length : 0;
+        uploadedMetaList.push({ icon: '📊', name: wbName, detail: `${sheetCnt} sheet${sheetCnt === 1 ? '' : 's'}` });
+      }
+
+      // Immediately clear composer attachment queue so each upload is used ONCE ONLY
+      appState.attachedDocuments = {};
+      for (const wbName of pendingWbNames) {
+        if (appState.externalWorkbooks[wbName]) {
+          appState.externalWorkbooks[wbName].consumedInComposer = true;
+        }
+      }
+      renderConnectedWorkbooksStrip();
+
+      if (!isRetry) {
+        const attachChipsHtml = uploadedMetaList.length > 0
+          ? `<div class="flex flex-wrap items-center gap-1.5 mb-2">${uploadedMetaList.map(m =>
+              `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-obsidian-950/90 border border-emerald-500/40 text-[10px] font-mono text-emerald-300">` +
+              `<span>${m.icon} ${escapeHtml(m.name)}</span>` +
+              `<span class="text-slate-400">(${escapeHtml(m.detail)})</span>` +
+              `</span>`
+            ).join('')}</div>`
+          : '';
+        const attachRawLine = uploadedMetaList.length > 0
+          ? `[Uploaded: ${uploadedMetaList.map(m => `${m.name} (${m.detail})`).join(', ')}]\n`
+          : '';
+        appendLogCard({
+          role: 'user',
+          title: 'YOU',
+          bodyHtml: attachChipsHtml + escapeHtml(userPrompt),
+          rawText: attachRawLine + userPrompt,
+          badgeText: appState.officeHost || 'Preview',
+          badgeColor: 'text-neon-cyan'
+        });
+      }
+
       if (!apiKey || !modelId) {
         startContinuousThinkingFeedback('Simulating Multi-Turn Audit...', 'Executing deterministic Office.js tool calls...');
         await new Promise(r => setTimeout(r, 450));
         await runDeterministicSimulationAgent(userPrompt);
+        for (const wbName of pendingWbNames) delete appState.externalWorkbooks[wbName];
         stopContinuousThinkingFeedback();
         statusInd.textContent = 'Ready';
         sendBtn.disabled = false;
@@ -6445,18 +6491,19 @@
       const historyCheckpoint = JSON.parse(JSON.stringify(appState.conversationHistory));
       const connectedNames = Object.keys(appState.externalWorkbooks);
 
-      const userTurnParts = [{ text: userPrompt }];
-      const pendingDocs = Object.values(appState.attachedDocuments || {}).filter(d => !d.sentToModel);
+      const uploadHeaderText = uploadedMetaList.length > 0
+        ? `[Attachment uploaded in this message (one-time use): ${uploadedMetaList.map(m => `${m.name} (${m.detail})`).join(', ')}]\n`
+        : '';
+      const userTurnParts = [{ text: uploadHeaderText + userPrompt }];
       for (const doc of pendingDocs) {
         if ((doc.kind === 'pdf' || doc.kind === 'image') && doc.base64Data) {
-          userTurnParts.push({ text: `[Attached ${doc.kind.toUpperCase()} document: ${doc.name}]` });
+          userTurnParts.push({ text: `[Uploaded ${doc.kind.toUpperCase()} attachment: ${doc.name}]` });
           userTurnParts.push({ inlineData: { mimeType: doc.mimeType, data: doc.base64Data } });
         } else if (doc.extractedText) {
           userTurnParts.push({
-            text: `[Attached ${doc.kind.toUpperCase()} file: ${doc.name}]\n--- BEGIN FILE ---\n${doc.extractedText}\n--- END FILE ---`
+            text: `[Uploaded ${doc.kind.toUpperCase()} attachment: ${doc.name}]\n--- BEGIN FILE ---\n${doc.extractedText}\n--- END FILE ---`
           });
         }
-        doc.sentToModel = true;
       }
 
       const MAX_AGENT_TURNS = 20;
@@ -6844,6 +6891,11 @@
           });
         }
       } finally {
+        // Strict one-shot attachment lifecycle: remove single-turn attached workbooks & prune binary payloads once this turn ends
+        for (const wbName of pendingWbNames) {
+          delete appState.externalWorkbooks[wbName];
+        }
+        pruneHeavyToolDumpsInHistory(0);
         stopContinuousThinkingFeedback();
         statusInd.textContent = 'Ready';
         sendBtn.disabled = false;
