@@ -2319,13 +2319,41 @@
               },
               required: ['prompt']
             }
+          },
+          {
+            name: 'get_forex_exchange_rate',
+            description: 'Fetches live spot or historical foreign currency exchange rates (e.g., USD to INR, EUR to INR, GBP to USD, including balance-sheet closing dates like 2026-03-31 for AS 11 / Ind AS 21). Uses free zero-cost FX feeds first, with automatic Google Search fallback for RBI/FBIL or exotic currencies.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                baseCurrency: { type: 'STRING', description: '3-letter ISO base currency code (e.g. "USD", "EUR", "GBP", "AED", "JPY").' },
+                targetCurrency: { type: 'STRING', description: '3-letter ISO target currency code (default "INR").' },
+                date: { type: 'STRING', description: 'Optional historical date in YYYY-MM-DD format (e.g. "2026-03-31"). Omit for latest live spot rate.' },
+                amount: { type: 'NUMBER', description: 'Optional amount in baseCurrency to convert (default 1).' },
+                preferRbiFbil: { type: 'BOOLEAN', description: 'Set true ONLY if the user specifically asks for the official RBI / FBIL reference rate.' }
+              },
+              required: ['baseCurrency']
+            }
+          },
+          {
+            name: 'get_stock_market_data',
+            description: 'Fetches live or historical stock prices, market indices (NSE, BSE, Nifty 50, Sensex, NASDAQ, NYSE, S&P 500), ETFs, mutual fund NAVs, or commodity rates (Gold/Silver) with verified source links.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                symbolOrCompany: { type: 'STRING', description: 'Ticker symbol or company/index name (e.g., "TCS", "RELIANCE", "NIFTY 50", "SENSEX", "AAPL", "Gold 24K India").' },
+                exchange: { type: 'STRING', description: 'Optional exchange (e.g., "NSE", "BSE", "NASDAQ", "NYSE").' },
+                date: { type: 'STRING', description: 'Optional historical closing date (e.g., "2026-03-31"). Omit for latest live/closing quote.' }
+              },
+              required: ['symbolOrCompany']
+            }
           }
         ]
       }
     ];
 
     // Universal Office Host Tool Sets (Only the active host's tools are sent to Gemini to minimize input tokens!)
-    const SHARED_OFFICE_TOOL_NAMES = new Set(['ask_user_clarification', 'list_connected_workbooks', 'read_external_workbook', 'google_web_search', 'fetch_web_page_or_api', 'generate_and_insert_image']);
+    const SHARED_OFFICE_TOOL_NAMES = new Set(['ask_user_clarification', 'list_connected_workbooks', 'read_external_workbook', 'google_web_search', 'fetch_web_page_or_api', 'generate_and_insert_image', 'get_forex_exchange_rate', 'get_stock_market_data']);
 
     const WORD_AGENT_DECLARATIONS = [
       {
@@ -2518,7 +2546,8 @@
     function getToolsForCurrentHost(userPrompt = '') {
       const allExcelDecls = (EXCEL_AGENT_TOOLS[0] && EXCEL_AGENT_TOOLS[0].functionDeclarations) || [];
       const p = String(userPrompt || '').toLowerCase();
-      const needsWeb = /(web|search|online|gstin|internet|url|http|verify|lookup|news|rate|price|act|section|circular)/i.test(p);
+      const needsMarket = /(stock|share|nifty|sensex|nse|bse|equity|ticker|nasdaq|nyse|s&p|dow|nav|mutual\s*fund|etf|forex|fx|currency|exchange\s*rate|convert|usd|eur|gbp|jpy|aed|sgd|aud|cad|chf|cny|inr|dollar|euro|pound|dirham|rbi|fbil|as\s*11|ind\s*as\s*21|closing\s*rate|gold|silver|crude|crypto|btc|market\s*cap|valuation)/i.test(p);
+      const needsWeb = needsMarket || /(web|search|online|gstin|internet|url|http|verify|lookup|news|rate|price|act|section|circular|today|current|latest|live)/i.test(p);
       const needsExternal = /@|external|other workbook|attached|gstr|reconcil|cross.?workbook/i.test(p) || Object.keys(appState.externalWorkbooks || {}).length > 0;
       const needsImage = /(image|picture|photo|visual|illustrat|diagram|infographic|banner|cover|graphic|artwork|draw|icon|slide|report|presentation|deck)/i.test(p)
         || appState.officeHost === 'Word'
@@ -2527,6 +2556,7 @@
       const filterShared = (decls) => decls.filter(d => {
         if (d.name === 'ask_user_clarification') return true;
         if ((d.name === 'google_web_search' || d.name === 'fetch_web_page_or_api') && !needsWeb) return false;
+        if ((d.name === 'get_forex_exchange_rate' || d.name === 'get_stock_market_data') && !needsMarket) return false;
         if ((d.name === 'list_connected_workbooks' || d.name === 'read_external_workbook') && !needsExternal) return false;
         if (d.name === 'generate_and_insert_image' && !needsImage) return false;
         return SHARED_OFFICE_TOOL_NAMES.has(d.name);
@@ -2565,6 +2595,10 @@
         coreExcel.add('google_web_search');
         coreExcel.add('fetch_web_page_or_api');
       }
+      if (needsMarket) {
+        coreExcel.add('get_forex_exchange_rate');
+        coreExcel.add('get_stock_market_data');
+      }
       if (needsImage) {
         coreExcel.add('generate_and_insert_image');
       }
@@ -2602,7 +2636,7 @@
                 parts: [
                   {
                     text:
-                      `Search the web and provide concise, verified facts (such as 15-character Indian GSTIN numbers, legal entity names, state codes, HSN/SAC codes, or official registration details) for:\n\n${query}`
+                      `Search the web and provide concise, verified, up-to-date facts (exact figures, dates, stock/index prices, RBI/FBIL/forex exchange rates, GSTIN/HSN details, or statutory sections) with source names for:\n\n${query}`
                   }
                 ]
               }
@@ -2656,6 +2690,91 @@
         query,
         error: lastSearchErr ? lastSearchErr.message : 'Unable to complete Google Search grounding request.'
       };
+    }
+
+    async function executeForexExchangeRateLookup({ baseCurrency = 'USD', targetCurrency = 'INR', date = '', amount = 1, preferRbiFbil = false }) {
+      const base = String(baseCurrency || 'USD').trim().toUpperCase().slice(0, 3);
+      const target = String(targetCurrency || 'INR').trim().toUpperCase().slice(0, 3);
+      const qty = Number.isFinite(Number(amount)) && Number(amount) > 0 ? Number(amount) : 1;
+      const cleanDate = String(date || '').trim();
+      const isHistorical = /^\d{4}-\d{2}-\d{2}$/.test(cleanDate);
+
+      if (base === target) {
+        return { status: 'fx_rate_ok', base, target, rate: 1, amount: qty, convertedAmount: qty, date: cleanDate || 'latest', source: 'Identity (same currency)' };
+      }
+
+      // If user explicitly requested official RBI / FBIL reference rate, go straight to grounded search
+      if (preferRbiFbil) {
+        const q = `Official RBI FBIL reference exchange rate ${base} to ${target} ${isHistorical ? `on ${cleanDate}` : 'latest today'}`;
+        return await executeGoogleGroundedWebSearch(q);
+      }
+
+      // 1. Free CORS-enabled historical FX via Frankfurter (ECB reference rates — ₹0.00 API cost!)
+      if (isHistorical) {
+        const histEndpoints = [
+          `https://api.frankfurter.dev/v1/${encodeURIComponent(cleanDate)}?base=${encodeURIComponent(base)}&symbols=${encodeURIComponent(target)}`,
+          `https://api.frankfurter.app/${encodeURIComponent(cleanDate)}?from=${encodeURIComponent(base)}&to=${encodeURIComponent(target)}`
+        ];
+        for (const url of histEndpoints) {
+          try {
+            const res = await fetch(url, { signal: appState.abortController ? appState.abortController.signal : undefined });
+            if (!res.ok) continue;
+            const data = await res.json();
+            const rate = data && data.rates && Number(data.rates[target]);
+            if (Number.isFinite(rate) && rate > 0) {
+              return {
+                status: 'fx_rate_ok',
+                mode: 'historical',
+                base,
+                target,
+                requestedDate: cleanDate,
+                effectiveDate: data.date || cleanDate,
+                rate: Number(rate.toFixed(6)),
+                amount: qty,
+                convertedAmount: Number((qty * rate).toFixed(4)),
+                source: 'Frankfurter / ECB Reference Rates (free feed)'
+              };
+            }
+          } catch (_) {}
+        }
+      } else {
+        // 2. Live spot rate via open.er-api.com (covers 160+ currencies including AED, SAR, INR, USD, EUR, GBP — ₹0.00 API cost!)
+        try {
+          const res = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`, {
+            signal: appState.abortController ? appState.abortController.signal : undefined
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const rate = data && data.rates && Number(data.rates[target]);
+            if (Number.isFinite(rate) && rate > 0) {
+              return {
+                status: 'fx_rate_ok',
+                mode: 'live_spot',
+                base,
+                target,
+                effectiveDate: data.time_last_update_utc || 'latest',
+                rate: Number(rate.toFixed(6)),
+                amount: qty,
+                convertedAmount: Number((qty * rate).toFixed(4)),
+                source: 'ExchangeRate-API Open Feed (free live spot)'
+              };
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 3. Automatic fallback to live Google Search grounding if free feed didn't have the pair/date
+      const fallbackQ = `${base} to ${target} exchange rate ${isHistorical ? `closing rate on ${cleanDate}` : 'live rate today'}`;
+      return await executeGoogleGroundedWebSearch(fallbackQ);
+    }
+
+    async function executeStockMarketDataLookup({ symbolOrCompany = '', exchange = '', date = '' }) {
+      const sym = String(symbolOrCompany || '').trim();
+      if (!sym) return { status: 'error', message: 'Provide a stock ticker, company name, index, or commodity.' };
+      const exchPart = exchange ? ` on ${String(exchange).trim()}` : '';
+      const datePart = date ? ` closing price on ${String(date).trim()}` : ' latest live share price, day change %, currency, exchange, and timestamp';
+      const query = `${sym}${exchPart}${datePart} stock market quote`;
+      return await executeGoogleGroundedWebSearch(query);
     }
 
     async function executeLiveWebPageFetch(targetUrl) {
@@ -3364,6 +3483,12 @@
 
       if (name === 'google_web_search') {
         return await executeGoogleGroundedWebSearch(args.query || '');
+      }
+      if (name === 'get_forex_exchange_rate') {
+        return await executeForexExchangeRateLookup(args || {});
+      }
+      if (name === 'get_stock_market_data') {
+        return await executeStockMarketDataLookup(args || {});
       }
       if (name === 'fetch_web_page_or_api') {
         return await executeLiveWebPageFetch(args.url || '');
