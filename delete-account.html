@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Account &amp; Data Deletion - Neon Budget</title>
+    <style>
+        :root {
+            --text-main: #333333;
+            --text-light: #555555;
+            --bg-main: #f8f9fa;
+            --bg-card: #ffffff;
+            --primary-blue: #0056b3;
+            --border-color: #e9ecef;
+            --danger: #b91c1c;
+            --danger-bg: #fef2f2;
+            --danger-border: #fecaca;
+        }
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            line-height: 1.6;
+            color: var(--text-main);
+            background-color: var(--bg-main);
+            margin: 0;
+            padding: 0;
+        }
+        header {
+            background-color: var(--bg-card);
+            border-bottom: 1px solid var(--border-color);
+            position: sticky;
+            top: 0;
+            z-index: 1000;
+        }
+        nav {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 15px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+        .logo {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: var(--text-main);
+            text-decoration: none;
+        }
+        .nav-links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 20px;
+        }
+        .nav-links a {
+            text-decoration: none;
+            color: var(--text-light);
+            font-weight: 500;
+        }
+        .nav-links a:hover {
+            color: var(--primary-blue);
+        }
+        .container {
+            max-width: 900px;
+            margin: 40px auto;
+            padding: 0 20px;
+        }
+        .card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 30px;
+            margin-bottom: 30px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.02);
+        }
+        h1, h2 {
+            color: var(--text-main);
+            margin-top: 0;
+        }
+        h2 {
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 10px;
+            margin-top: 30px;
+            margin-bottom: 20px;
+        }
+        a {
+            color: var(--primary-blue);
+            text-decoration: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        code {
+            background-color: #f1f3f5;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.9em;
+        }
+        ol {
+            padding-left: 20px;
+        }
+        li {
+            margin-bottom: 10px;
+        }
+        .box {
+            background-color: var(--danger-bg);
+            border: 1px solid var(--danger-border);
+            border-radius: 8px;
+            padding: 20px;
+            margin-top: 16px;
+        }
+        label {
+            display: block;
+            font-weight: 600;
+            margin-bottom: 6px;
+        }
+        input[type="email"] {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #ced4da;
+            border-radius: 5px;
+            font-size: 1rem;
+            margin-bottom: 12px;
+            background-color: #ffffff;
+            color: var(--text-main);
+        }
+        button {
+            background-color: var(--danger);
+            color: #ffffff;
+            border: none;
+            padding: 10px 18px;
+            border-radius: 5px;
+            font-size: 0.95rem;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        button:hover {
+            background-color: #991b1b;
+        }
+        #status {
+            margin-top: 10px;
+            color: var(--primary-blue);
+            font-size: 0.92rem;
+            font-weight: 500;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 16px;
+            font-size: 0.95rem;
+        }
+        th, td {
+            border: 1px solid var(--border-color);
+            padding: 12px;
+            text-align: left;
+            vertical-align: top;
+        }
+        th {
+            background-color: var(--bg-main);
+        }
+        .footer {
+            text-align: center;
+            padding: 30px 20px;
+            color: var(--text-light);
+            font-size: 0.9rem;
+            border-top: 1px solid var(--border-color);
+            background-color: var(--bg-card);
+        }
+    </style>
+</head>
+<body>
+
+    <header>
+        <nav>
+            <a href="./index.html#home" class="logo">Neon Budget</a>
+            <div class="nav-links">
+                <a href="./index.html#home">Home</a>
+                <a href="./index.html#privacy">Privacy Policy</a>
+                <a href="./delete-account.html">Delete Account</a>
+            </div>
+        </nav>
+    </header>
+
+    <div class="container">
+        <section class="card">
+            <h1>Account &amp; Data Deletion — Neon Budget</h1>
+            <p>
+                <strong>App Name:</strong> Neon Budget (<code>com.neonbudget.com</code>)<br />
+                <strong>Developer Contact:</strong> <a href="mailto:support@neonbudget.in">support@neonbudget.in</a>
+            </p>
+            <p>
+                You can delete your Neon Budget account linkage and associated personal data at any time using either
+                the in-app option or the web request process below.
+            </p>
+
+            <h2>Option 1: Delete Directly Inside Neon Budget (Immediate)</h2>
+            <ol>
+                <li>Open <strong>Neon Budget</strong> on your Android device.</li>
+                <li>Go to the <strong>Config</strong> tab &rarr; <strong>Privacy &amp; Account</strong> &rarr; <strong>Delete Account &amp; Data</strong>.</li>
+                <li>Confirm deletion to revoke Google OAuth access, log out of your RevenueCat session, and wipe all locally cached transactions, categories, budgets, Sheet IDs, and app preferences from the device.</li>
+            </ol>
+
+            <h2>Option 2: Request Complete Server Profile Deletion via Web / Email</h2>
+            <p>
+                If you have already uninstalled Neon Budget, or if you want your <strong>RevenueCat</strong> subscriber profile
+                (App User ID, email address, and display name) permanently deleted, submit a request below:
+            </p>
+
+            <div class="box">
+                <label for="user-email">Google Account Email Used in Neon Budget</label>
+                <input id="user-email" type="email" placeholder="you@gmail.com" />
+                <button type="button" onclick="requestDeletion()">Open Deletion Request Email</button>
+                <div id="status"></div>
+                <p style="margin-bottom:0; margin-top:12px; font-size:0.92rem; color:#555555;">
+                    Or email <a href="mailto:support@neonbudget.in?subject=Neon%20Budget%20Account%20%26%20Data%20Deletion%20Request">support@neonbudget.in</a>
+                    with subject <code>Neon Budget Account &amp; Data Deletion Request</code> and the Google email address linked to your account.
+                    Deletion requests are completed within <strong>7 days</strong>.
+                </p>
+            </div>
+
+            <h2>Types of Data Deleted vs. Retained</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Data Category</th>
+                        <th>Action Upon Deletion</th>
+                        <th>Retention Period</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>Local app cache (transactions, categories, budgets, Sheet ID, preferences)</td>
+                        <td>Deleted immediately when you tap <strong>Delete Account &amp; Data</strong> in the app or uninstall the app.</td>
+                        <td>0 days (removed immediately)</td>
+                    </tr>
+                    <tr>
+                        <td>Google Sign-In OAuth authorization</td>
+                        <td>Revoked immediately via in-app deletion or anytime in <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a>.</td>
+                        <td>0 days (revoked immediately)</td>
+                    </tr>
+                    <tr>
+                        <td>RevenueCat subscriber profile (<code>appUserID</code>, <code>$email</code>, <code>$displayName</code>)</td>
+                        <td>Logged out immediately in-app and permanently deleted from RevenueCat upon web/email deletion request.</td>
+                        <td>Deleted within 7 days of request</td>
+                    </tr>
+                    <tr>
+                        <td>Your budget Google Sheet in Google Drive</td>
+                        <td>Remains stored solely in your personal Google Drive under your own control so financial records are not destroyed unexpectedly. Delete it anytime in Google Drive.</td>
+                        <td>Controlled by you in Google Drive</td>
+                    </tr>
+                    <tr>
+                        <td>Google Play billing &amp; purchase receipts</td>
+                        <td>Purchase/tax records may be retained by Google Play and billing processors where required by applicable tax, accounting, or fraud-prevention laws.</td>
+                        <td>As required by applicable law</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <p style="margin-top:24px;">
+                <a href="./index.html#privacy">&larr; Back to Neon Budget Privacy Policy</a>
+            </p>
+        </section>
+    </div>
+
+    <footer class="footer">
+        &copy; 2026 Neon Budget. All Rights Reserved. &bull;
+        <a href="./index.html#home">Home</a> &bull;
+        <a href="./index.html#privacy">Privacy Policy</a>
+    </footer>
+
+    <script>
+        function requestDeletion() {
+            var emailInput = document.getElementById('user-email').value.trim();
+            var accountLine = emailInput ? ('Google Account Email: ' + emailInput) : 'Google Account Email: [enter your Gmail address]';
+            var subject = encodeURIComponent('Neon Budget Account & Data Deletion Request');
+            var body = encodeURIComponent(
+                'Hello Neon Budget Support,\n\n' +
+                'Please permanently delete my Neon Budget / RevenueCat customer profile and associated personal data (App User ID, email, and display name).\n\n' +
+                accountLine + '\n\n' +
+                'Thank you.'
+            );
+            window.location.href = 'mailto:support@neonbudget.in?subject=' + subject + '&body=' + body;
+            document.getElementById('status').textContent = 'Opening your email app with a pre-filled deletion request to support@neonbudget.in...';
+        }
+    </script>
+
+</body>
+</html>

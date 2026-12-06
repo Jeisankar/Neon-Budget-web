@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privacy Policy - Neon Budget</title>
+    <style>
+        :root {
+            --text-main: #333333;
+            --text-light: #555555;
+            --bg-main: #f8f9fa;
+            --bg-card: #ffffff;
+            --primary-blue: #0056b3;
+            --border-color: #e9ecef;
+            --notice-bg: #eef6ff;
+            --notice-border: #0056b3;
+        }
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            line-height: 1.6;
+            color: var(--text-main);
+            background-color: var(--bg-main);
+            margin: 0;
+            padding: 0;
+        }
+        header {
+            background-color: var(--bg-card);
+            border-bottom: 1px solid var(--border-color);
+            position: sticky;
+            top: 0;
+            z-index: 1000;
+        }
+        nav {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 15px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+        .logo {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: var(--text-main);
+            text-decoration: none;
+        }
+        .nav-links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 20px;
+        }
+        .nav-links a {
+            text-decoration: none;
+            color: var(--text-light);
+            font-weight: 500;
+        }
+        .nav-links a:hover {
+            color: var(--primary-blue);
+        }
+        .container {
+            max-width: 900px;
+            margin: 40px auto;
+            padding: 0 20px;
+        }
+        .card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 30px;
+            margin-bottom: 30px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.02);
+        }
+        h1, h2 {
+            color: var(--text-main);
+            margin-top: 0;
+        }
+        h2 {
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 10px;
+            margin-top: 30px;
+            margin-bottom: 20px;
+        }
+        a {
+            color: var(--primary-blue);
+            text-decoration: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        ul {
+            padding-left: 20px;
+        }
+        li {
+            margin-bottom: 10px;
+        }
+        code {
+            background-color: #f1f3f5;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.9em;
+        }
+        .notice {
+            background-color: var(--notice-bg);
+            border-left: 4px solid var(--notice-border);
+            padding: 16px 18px;
+            border-radius: 6px;
+            margin: 20px 0;
+        }
+        .footer {
+            text-align: center;
+            padding: 30px 20px;
+            color: var(--text-light);
+            font-size: 0.9rem;
+            border-top: 1px solid var(--border-color);
+            background-color: var(--bg-card);
+        }
+    </style>
+</head>
+<body>
+
+    <header>
+        <nav>
+            <a href="./index.html#home" class="logo">Neon Budget</a>
+            <div class="nav-links">
+                <a href="./index.html#home">Home</a>
+                <a href="./privacy-policy.html">Privacy Policy</a>
+                <a href="./delete-account.html">Delete Account</a>
+            </div>
+        </nav>
+    </header>
+
+    <div class="container">
+        <section class="card">
+            <h1>Privacy Policy for Neon Budget</h1>
+            <p><strong>App Name:</strong> Neon Budget (<code>com.neonbudget.com</code>)<br />
+            <strong>Effective Date:</strong> December 4, 2026</p>
+            <p>We built the Neon Budget app (the “App”) as a Freemium app. This SERVICE is provided as intended for personal budgeting and expense tracking.</p>
+            <p>This page informs visitors and users regarding our policies with the collection, use, and disclosure of Personal Information if anyone decides to use our Service. If you choose to use our Service, you agree to the collection and use of information in relation to this policy.</p>
+
+            <h2>1. Information Collection and Use</h2>
+            <p>The App accesses and processes only the information necessary to provide sync, AI parsing, and subscription features:</p>
+            <ul>
+                <li><strong>Google Account Data (Google Sign-In — Name, Email Address):</strong> The App requires you to sign in with your Google Account to authenticate you, label transactions by user, enable Drive file access for your budget sheet, and link your Pro subscription identity. We never access or store your Google password.</li>
+                <li><strong>Google Drive &amp; Sheets Data (<code>drive.file</code> scope):</strong> The App creates a private Neon Budget spreadsheet or accesses only the specific Google Spreadsheet you select via Google Picker on your personal Google Drive. Your budget transactions, categories, and budgets are cached locally on your device and synced directly to your spreadsheet. We do not collect, transmit, or store your spreadsheet ledger on our own backend servers.</li>
+                <li><strong>Smart Add AI Data — Voice, Photos &amp; Files (Optional Feature):</strong> Only when you choose to use <em>Smart Add</em>, the specific text note, recorded voice audio (microphone permission), receipt/screenshot photo, or attached file (<code>PDF</code>, <code>CSV</code>, <code>TXT</code>, <code>JSON</code>, <code>OFX</code>, or <code>XLSX</code>) along with your category list is transmitted over HTTPS to Google’s Gemini API solely to parse draft transactions for your confirmation. Audio recordings and attachments are not stored on our servers.</li>
+                <li><strong>Subscription &amp; Purchase Information (Google Play Billing &amp; RevenueCat):</strong> When you sign in with Google or purchase <em>Neon Budget Pro</em>, we sync your lowercase Google email address (as your RevenueCat App User ID and <code>$email</code> attribute), display name (<code>$displayName</code>), and Google Play Billing purchase/entitlement metadata (timestamps, currency, product identifiers, entitlement state, and receipt tokens) with <strong>RevenueCat, Inc.</strong> and Google Play Billing solely to verify purchases, manage subscription renewals/restores, and unlock Pro access across your devices.</li>
+            </ul>
+            <p><em>Note:</em> Neon Budget does not collect, view, or store your credit card numbers, billing addresses, or bank details. All payment processing is handled exclusively by Google Play Billing.</p>
+
+            <div class="notice">
+                <strong>Google Workspace API Limited Use Compliance:</strong><br />
+                The use of raw or derived user data received from Workspace APIs will adhere to the Google User Data Policy, including the Limited Use requirements. Neon Budget does not use, transfer, or sell Google Workspace user data to create, train, or improve foundational or generalized artificial intelligence or machine learning models.
+            </div>
+
+            <h2>2. Third-Party Services</h2>
+            <p>The App uses the following third-party services, each governed by its own Privacy Policy:</p>
+            <ul>
+                <li><a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Play Services, Google Sign-In, Google Drive &amp; Sheets API, Google Picker &amp; Gemini API</a></li>
+                <li><a href="https://www.revenuecat.com/privacy" target="_blank" rel="noopener noreferrer">RevenueCat (Subscription &amp; Entitlement Management)</a></li>
+            </ul>
+
+            <h2>3. Log Data</h2>
+            <p>When using Google Play Services, Google APIs, or RevenueCat, standard diagnostic and network request logs (such as device type, OS version, app version, crash/error timestamps, and IP address) may be processed by Google or RevenueCat in accordance with their privacy policies to keep the Service secure and reliable.</p>
+
+            <h2>4. Security</h2>
+            <p>All data transmitted between the App and Google APIs, Gemini API, and RevenueCat is encrypted in transit using HTTPS/TLS. Because Neon Budget stores your financial spreadsheet directly on your personal Google Drive, its protection is backed by Google’s security infrastructure. Remember that no method of transmission over the internet or electronic storage is 100% secure.</p>
+
+            <h2>5. Data Retention and Account Deletion Policy</h2>
+            <p>You maintain control over your data and can delete your account linkage and personal data at any time:</p>
+            <ul>
+                <li><strong>In-App Immediate Deletion:</strong> Open Neon Budget and navigate to <strong>Config &rarr; Privacy &amp; Account &rarr; Delete Account &amp; Data</strong> to revoke Google OAuth access, log out of RevenueCat, and immediately wipe all locally cached transactions, categories, budgets, Sheet IDs, and preferences.</li>
+                <li><strong>Web / Email Profile Deletion Request:</strong> Follow the steps on our <a href="./delete-account.html">Account &amp; Data Deletion page</a> to permanently delete your RevenueCat subscriber profile (App User ID, email, and display name), even if you have already uninstalled the App. Requests are processed within <strong>7 days</strong>.</li>
+                <li><strong>Deleting Financial Spreadsheets &amp; Revoking Access:</strong> Your spreadsheet remains in your personal Google Drive under your sole control; you can delete it anytime in Google Drive or revoke App access at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a>.</li>
+            </ul>
+
+            <h2>6. Subscription Management and Cancellation</h2>
+            <p>All recurring subscriptions are managed directly through your Google Play Store account settings. You retain full control to cancel or disable auto-renewal at any time from Google Play’s subscription dashboard.</p>
+
+            <h2>7. Children’s Privacy</h2>
+            <p>These Services do not address anyone under the age of 13. We do not knowingly collect personally identifiable information from children under 13 years of age. If you are a parent or guardian and believe your child has provided personal information, please contact us so we can remove it promptly.</p>
+
+            <h2>8. Changes to This Privacy Policy</h2>
+            <p>We may update our Privacy Policy from time to time by posting updates on this page. You are advised to review this page periodically for any changes.</p>
+
+            <h2>9. Contact Us</h2>
+            <p>If you have any questions, privacy inquiries, or deletion requests regarding Neon Budget, contact us at: <a href="mailto:support@neonbudget.in">support@neonbudget.in</a></p>
+        </section>
+    </div>
+
+    <footer class="footer">
+        &copy; 2026 Neon Budget. All Rights Reserved. &bull;
+        <a href="./index.html#home">Home</a> &bull;
+        <a href="./delete-account.html">Delete Account &amp; Data</a>
+    </footer>
+
+</body>
+</html>
