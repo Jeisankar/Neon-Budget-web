@@ -1018,11 +1018,27 @@
         builtin: true
       },
       {
+        id: 'builtin_excel_dashboard',
+        name: 'exec-dashboard',
+        desc: 'Build a visual Executive Dashboard with KPI cards, data bars & charts',
+        prompt: 'Analyze the active workbook data and build a cohesive visual Executive Dashboard worksheet with formula-linked KPI cards, conditional data bars, formatted summary tables, native Excel charts, and a SmartArt process/key-takeaways visual.',
+        hosts: ['Excel', 'Preview'],
+        builtin: true
+      },
+      {
         id: 'builtin_summary',
         name: 'summary',
         desc: 'Generate a concise executive summary of the active file',
         prompt: 'Read the active file and summarize the key points, figures, risks, and action items in a concise executive format.',
         hosts: ['Excel', 'Word', 'PowerPoint', 'Outlook', 'Preview'],
+        builtin: true
+      },
+      {
+        id: 'builtin_word_exec_report',
+        name: 'exec-report',
+        desc: 'Build a rich executive Word report with KPIs, charts, SmartArt & visuals',
+        prompt: 'Create a comprehensive, publication-grade executive Word report from the active context/attachments using word_build_executive_report with a cover banner, KPI scorecard, structured analysis tables, data charts, SmartArt diagrams, and bespoke editorial visuals.',
+        hosts: ['Word'],
         builtin: true
       },
       {
@@ -1039,6 +1055,14 @@
         desc: 'Generate a contextual illustration for the selected Word section',
         prompt: 'Read the active Word document, identify the most impactful section, and generate and insert a clean context-aware illustration directly below that paragraph.',
         hosts: ['Word'],
+        builtin: true
+      },
+      {
+        id: 'builtin_ppt_exec_deck',
+        name: 'exec-deck',
+        desc: 'Design a multi-slide visual PowerPoint deck (KPIs, charts, SmartArt, AI visuals)',
+        prompt: 'Create a complete, visually compelling executive PowerPoint presentation tailored to the goal/context: start with a Title Hero slide, add KPI Scorecard & Data Chart slides, a native SmartArt Process/Roadmap slide, and an Insights & Next Steps slide with custom visuals.',
+        hosts: ['PowerPoint'],
         builtin: true
       },
       {
@@ -2496,6 +2520,88 @@
             }
           },
           {
+            name: 'excel_build_visual_dashboard',
+            description: 'Builds a complete, visually styled Executive Dashboard worksheet in Excel in ONE atomic call: branded title banner, formula-linked KPI metric cards, styled summary table with number formats, DataBar conditional formatting, and 1–2 non-overlapping native Excel Charts.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                sheetName: { type: 'STRING', description: 'Dashboard worksheet name (default "Executive_Dashboard").' },
+                title: { type: 'STRING', description: 'Main dashboard title.' },
+                subtitle: { type: 'STRING', description: 'Optional subtitle (period, entity, currency).' },
+                theme: { type: 'STRING', description: '"corporate_navy" (default), "emerald_finance", "obsidian_neon", or "clean_light".' },
+                kpis: {
+                  type: 'ARRAY',
+                  description: 'Up to 4 top KPI cards.',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      label: { type: 'STRING' },
+                      valueOrFormula: { type: 'STRING', description: 'Static value or Excel formula starting with "=".' },
+                      sublabel: { type: 'STRING' }
+                    },
+                    required: ['label', 'valueOrFormula']
+                  }
+                },
+                headers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Summary table column headers.' },
+                rows: {
+                  type: 'ARRAY',
+                  description: '2D array of summary rows (strings, numbers, or "=" formulas).',
+                  items: { type: 'ARRAY', items: { type: 'STRING' } }
+                },
+                numberFormats: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Optional Excel number format per column (e.g. ["@", "₹#,##0", "0.0%"]).' },
+                dataBarColIndices: { type: 'ARRAY', items: { type: 'NUMBER' }, description: 'Optional 1-based column indices to apply Excel DataBar conditional formatting.' },
+                charts: {
+                  type: 'ARRAY',
+                  description: 'Up to 2 native Excel charts anchored cleanly beside the table.',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      chartType: { type: 'STRING', description: '"ColumnClustered", "BarClustered", "Line", "Pie", "Doughnut", or "Area".' },
+                      chartTitle: { type: 'STRING' },
+                      startColIndex: { type: 'NUMBER', description: 'Optional 1-based first column of chart data within table (default 1).' },
+                      endColIndex: { type: 'NUMBER', description: 'Optional 1-based last column of chart data within table (default all columns).' }
+                    },
+                    required: ['chartType', 'chartTitle']
+                  }
+                }
+              },
+              required: ['title', 'headers', 'rows']
+            }
+          },
+          {
+            name: 'excel_insert_smartart_diagram',
+            description: 'Inserts a crisp SmartArt-style visual diagram (process flow, pillars, timeline, cycle, hub-and-spoke, or comparison) onto an Excel worksheet.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                sheetName: { type: 'STRING', description: 'Optional target worksheet name (defaults to active sheet).' },
+                layout: { type: 'STRING', description: '"process", "pillars", "timeline", "cycle", "hub_spoke", or "comparison".' },
+                title: { type: 'STRING' },
+                subtitle: { type: 'STRING' },
+                centerLabel: { type: 'STRING' },
+                theme: { type: 'STRING', description: '"corporate_navy", "emerald_finance", "obsidian_neon", or "clean_light".' },
+                items: {
+                  type: 'ARRAY',
+                  description: '2 to 6 nodes/steps.',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      title: { type: 'STRING' },
+                      subtitle: { type: 'STRING' },
+                      badge: { type: 'STRING' },
+                      points: { type: 'ARRAY', items: { type: 'STRING' } }
+                    },
+                    required: ['title']
+                  }
+                },
+                left: { type: 'NUMBER', description: 'Optional pixel/point X position (default 32).' },
+                top: { type: 'NUMBER', description: 'Optional pixel/point Y position (default 32).' },
+                widthPx: { type: 'NUMBER', description: 'Optional display width (default 620).' }
+              },
+              required: ['layout', 'title', 'items']
+            }
+          },
+          {
             name: 'execute_custom_officejs',
             description: 'Executes custom JavaScript code inside Excel.run(async (context) => { ... }) for any advanced Excel feature. STRICT TOKEN RULE: NEVER return full row arrays! Perform all loops, matching, aggregation, and sheet writes inside JavaScript and return ONLY compact counts/summaries (<= 15 sample items). PIVOT NOTE: Use create_pivot_table/configure_pivot_table for PivotTables; in Office.js, repeatAllItemLabels is a method pivotTable.layout.repeatAllItemLabels(true) (ExcelApi 1.13+) paired with pivotTable.layout.layoutType = "Tabular" — NOT a property on PivotField.',
             parameters: {
@@ -2682,6 +2788,162 @@
         }
       },
       {
+        name: 'word_build_executive_report',
+        description: 'PREFERRED FOR EXECUTIVE WORD REPORTS: Builds a complete, publication-grade Word report in ONE structured call—branded cover banner, metadata table, KPI scorecard cards, styled sections (headings, paragraphs, bullets, callouts, tables), data-accurate Canvas charts, SmartArt diagrams, and optional AI illustrations.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            reportTitle: { type: 'STRING' },
+            subtitle: { type: 'STRING' },
+            theme: { type: 'STRING', description: '"corporate_navy" (default), "emerald_finance", "obsidian_neon", or "clean_light".' },
+            location: { type: 'STRING', description: '"End" (default), "Start", or "ReplaceBody".' },
+            metadata: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: { label: { type: 'STRING' }, value: { type: 'STRING' } },
+                required: ['label', 'value']
+              }
+            },
+            kpis: {
+              type: 'ARRAY',
+              description: '2 to 4 headline KPI scorecard cards.',
+              items: {
+                type: 'OBJECT',
+                properties: { label: { type: 'STRING' }, value: { type: 'STRING' }, delta: { type: 'STRING' } },
+                required: ['label', 'value']
+              }
+            },
+            sections: {
+              type: 'ARRAY',
+              description: 'Ordered report sections.',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  heading: { type: 'STRING' },
+                  paragraphs: { type: 'ARRAY', items: { type: 'STRING' } },
+                  bullets: { type: 'ARRAY', items: { type: 'STRING' } },
+                  callout: { type: 'STRING', description: 'Optional executive callout/highlight box.' },
+                  tableRows: {
+                    type: 'ARRAY',
+                    description: 'Optional 2D table (first row header).',
+                    items: { type: 'ARRAY', items: { type: 'STRING' } }
+                  },
+                  chartSpec: {
+                    type: 'OBJECT',
+                    description: 'Optional data chart rendered accurately at zero API cost.',
+                    properties: {
+                      chartType: { type: 'STRING', description: '"column", "bar", "line", "donut", "pie", or "waterfall".' },
+                      title: { type: 'STRING' },
+                      subtitle: { type: 'STRING' },
+                      labels: { type: 'ARRAY', items: { type: 'STRING' } },
+                      series: {
+                        type: 'ARRAY',
+                        items: {
+                          type: 'OBJECT',
+                          properties: { name: { type: 'STRING' }, data: { type: 'ARRAY', items: { type: 'NUMBER' } } }
+                        }
+                      },
+                      valuePrefix: { type: 'STRING' },
+                      valueSuffix: { type: 'STRING' },
+                      footnote: { type: 'STRING' }
+                    }
+                  },
+                  diagramSpec: {
+                    type: 'OBJECT',
+                    description: 'Optional SmartArt-style diagram.',
+                    properties: {
+                      layout: { type: 'STRING', description: '"process", "pillars", "timeline", "cycle", "hub_spoke", or "comparison".' },
+                      title: { type: 'STRING' },
+                      subtitle: { type: 'STRING' },
+                      centerLabel: { type: 'STRING' },
+                      items: {
+                        type: 'ARRAY',
+                        items: {
+                          type: 'OBJECT',
+                          properties: {
+                            title: { type: 'STRING' },
+                            subtitle: { type: 'STRING' },
+                            badge: { type: 'STRING' },
+                            points: { type: 'ARRAY', items: { type: 'STRING' } }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  imagePrompt: { type: 'STRING', description: 'Optional AI illustration prompt for conceptual/editorial visuals.' },
+                  imageCaption: { type: 'STRING' }
+                },
+                required: ['heading']
+              }
+            }
+          },
+          required: ['reportTitle', 'sections']
+        }
+      },
+      {
+        name: 'word_insert_chart_image',
+        description: 'Renders an exact, data-accurate chart (column, bar, line, donut, pie, waterfall) at zero AI cost and inserts it inline into Microsoft Word.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            chartType: { type: 'STRING', description: '"column", "bar", "line", "donut", "pie", or "waterfall".' },
+            title: { type: 'STRING' },
+            subtitle: { type: 'STRING' },
+            labels: { type: 'ARRAY', items: { type: 'STRING' } },
+            series: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: { name: { type: 'STRING' }, data: { type: 'ARRAY', items: { type: 'NUMBER' } } },
+                required: ['name', 'data']
+              }
+            },
+            valuePrefix: { type: 'STRING' },
+            valueSuffix: { type: 'STRING' },
+            footnote: { type: 'STRING' },
+            theme: { type: 'STRING' },
+            placement: { type: 'STRING', description: '"AfterParagraph", "AtCursor", "Start", or "End" (default).' },
+            targetParagraphText: { type: 'STRING' },
+            caption: { type: 'STRING' },
+            widthPx: { type: 'NUMBER' }
+          },
+          required: ['chartType', 'title', 'labels', 'series']
+        }
+      },
+      {
+        name: 'word_insert_smartart_diagram',
+        description: 'Renders a SmartArt-style executive diagram (process, pillars, timeline, cycle, hub_spoke, comparison) and inserts it inline into Microsoft Word.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            layout: { type: 'STRING', description: '"process", "pillars", "timeline", "cycle", "hub_spoke", or "comparison".' },
+            title: { type: 'STRING' },
+            subtitle: { type: 'STRING' },
+            centerLabel: { type: 'STRING' },
+            items: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  title: { type: 'STRING' },
+                  subtitle: { type: 'STRING' },
+                  badge: { type: 'STRING' },
+                  points: { type: 'ARRAY', items: { type: 'STRING' } }
+                },
+                required: ['title']
+              }
+            },
+            theme: { type: 'STRING' },
+            placement: { type: 'STRING', description: '"AfterParagraph", "AtCursor", "Start", or "End" (default).' },
+            targetParagraphText: { type: 'STRING' },
+            caption: { type: 'STRING' },
+            widthPx: { type: 'NUMBER' }
+          },
+          required: ['layout', 'title', 'items']
+        }
+      },
+      {
         name: 'execute_custom_wordjs',
         description: 'Executes custom Word.run(async (context) => { ... }) JavaScript for advanced formatting or layout operations. Return only a compact summary.',
         parameters: {
@@ -2731,6 +2993,135 @@
             newText: { type: 'STRING', description: 'Replacement or new text for the matched shape.' }
           },
           required: ['slideNumber', 'newText']
+        }
+      },
+      {
+        name: 'ppt_create_executive_slide',
+        description: 'PREFERRED FOR POWERPOINT REPORTS: Builds a polished, non-overlapping executive PowerPoint slide using native shapes, KPI cards, native tables, data-accurate charts, SmartArt diagrams, or bespoke AI visuals.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING', description: 'Slide headline.' },
+            subtitle: { type: 'STRING', description: 'Optional slide subtitle or key message.' },
+            layout: { type: 'STRING', description: '"title_hero", "two_column_visual", "kpi_cards", "table_with_insights", or "chart_spotlight".' },
+            theme: { type: 'STRING', description: '"corporate_navy" (default), "obsidian_neon", "emerald_finance", or "clean_light".' },
+            bullets: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Concise bullet points (for left column or takeaways).' },
+            kpis: {
+              type: 'ARRAY',
+              description: 'Up to 4 KPI cards.',
+              items: {
+                type: 'OBJECT',
+                properties: { label: { type: 'STRING' }, value: { type: 'STRING' }, delta: { type: 'STRING' } },
+                required: ['label', 'value']
+              }
+            },
+            tableRows: {
+              type: 'ARRAY',
+              description: 'Optional 2D table array (first row header) for "table_with_insights".',
+              items: { type: 'ARRAY', items: { type: 'STRING' } }
+            },
+            chartSpec: {
+              type: 'OBJECT',
+              description: 'Optional data chart rendered cleanly onto the slide at zero API cost.',
+              properties: {
+                chartType: { type: 'STRING' },
+                title: { type: 'STRING' },
+                subtitle: { type: 'STRING' },
+                labels: { type: 'ARRAY', items: { type: 'STRING' } },
+                series: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: { name: { type: 'STRING' }, data: { type: 'ARRAY', items: { type: 'NUMBER' } } }
+                  }
+                },
+                valuePrefix: { type: 'STRING' },
+                valueSuffix: { type: 'STRING' }
+              }
+            },
+            diagramSpec: {
+              type: 'OBJECT',
+              description: 'Optional SmartArt diagram spec for the visual pane.',
+              properties: {
+                layout: { type: 'STRING' },
+                title: { type: 'STRING' },
+                subtitle: { type: 'STRING' },
+                items: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: { title: { type: 'STRING' }, subtitle: { type: 'STRING' }, badge: { type: 'STRING' }, points: { type: 'ARRAY', items: { type: 'STRING' } } }
+                  }
+                }
+              }
+            },
+            imagePrompt: { type: 'STRING', description: 'Optional AI editorial image prompt for the visual pane or hero cover.' },
+            calloutText: { type: 'STRING', description: 'Optional bottom executive takeaway strip.' },
+            slideNumber: { type: 'NUMBER', description: 'Optional 1-based existing slide to populate instead of adding a new slide.' }
+          },
+          required: ['title', 'layout']
+        }
+      },
+      {
+        name: 'ppt_insert_smartart_diagram',
+        description: 'Creates a native editable SmartArt-style vector diagram on a PowerPoint slide (using native geometric shapes & connectors with high-DPI diagram fallback).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            layout: { type: 'STRING', description: '"process", "pillars", "timeline", "cycle", "hub_spoke", or "comparison".' },
+            title: { type: 'STRING' },
+            subtitle: { type: 'STRING' },
+            centerLabel: { type: 'STRING' },
+            items: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  title: { type: 'STRING' },
+                  subtitle: { type: 'STRING' },
+                  badge: { type: 'STRING' },
+                  points: { type: 'ARRAY', items: { type: 'STRING' } }
+                },
+                required: ['title']
+              }
+            },
+            theme: { type: 'STRING' },
+            slideNumber: { type: 'NUMBER' },
+            newSlide: { type: 'BOOLEAN', description: 'Default true (adds a new slide for the diagram).' }
+          },
+          required: ['layout', 'title', 'items']
+        }
+      },
+      {
+        name: 'ppt_insert_chart_image',
+        description: 'Renders an exact data chart (column, bar, line, donut, pie, waterfall) at zero AI cost and places it on a PowerPoint slide.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            chartType: { type: 'STRING' },
+            title: { type: 'STRING' },
+            subtitle: { type: 'STRING' },
+            labels: { type: 'ARRAY', items: { type: 'STRING' } },
+            series: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: { name: { type: 'STRING' }, data: { type: 'ARRAY', items: { type: 'NUMBER' } } },
+                required: ['name', 'data']
+              }
+            },
+            valuePrefix: { type: 'STRING' },
+            valueSuffix: { type: 'STRING' },
+            footnote: { type: 'STRING' },
+            theme: { type: 'STRING' },
+            slideNumber: { type: 'NUMBER' },
+            newSlide: { type: 'BOOLEAN' },
+            slideTitle: { type: 'STRING' },
+            left: { type: 'NUMBER' },
+            top: { type: 'NUMBER' },
+            widthPx: { type: 'NUMBER' }
+          },
+          required: ['chartType', 'title', 'labels', 'series']
         }
       },
       {
@@ -2808,7 +3199,9 @@
       const needsMarket = /(stock|share|nifty|sensex|nse|bse|equity|ticker|nasdaq|nyse|s&p|dow|nav|mutual\s*fund|etf|forex|fx|currency|exchange\s*rate|convert|usd|eur|gbp|jpy|aed|sgd|aud|cad|chf|cny|inr|dollar|euro|pound|dirham|rbi|fbil|as\s*11|ind\s*as\s*21|closing\s*rate|gold|silver|crude|crypto|btc|market\s*cap|valuation)/i.test(p);
       const needsWeb = needsMarket || /(web\s*search|google\s*search|search\s*online|browse|internet|website|url|https?:\/\/|gstin|cin\b|hsn\s*code|sac\s*code|lookup\s*online|check\s*online|news|circular|notification)/i.test(p);
       const needsExternal = /@|external|other workbook|attached|gstr|reconcil|cross.?workbook/i.test(p) || Object.keys(appState.externalWorkbooks || {}).length > 0;
+      const needsVisualReport = /(report|dashboard|deck|slide|presentation|visual|smartart|smart\s*art|diagram|flowchart|process|timeline|pillars|roadmap|chart|graph|kpi|executive|fascinat|infographic|comparison|cycle|summary\s*sheet|board\s*pack)/i.test(p);
       const needsImage = /(image|picture|photo|visual|illustrat|diagram|infographic|banner|graphic|artwork|draw\b|logo)/i.test(p)
+        || needsVisualReport
         || appState.officeHost === 'Word'
         || appState.officeHost === 'PowerPoint';
 
@@ -2852,8 +3245,12 @@
         coreExcel.add('create_pivot_table');
         coreExcel.add('configure_pivot_table');
       }
-      if (/table/i.test(p)) coreExcel.add('create_excel_table');
-      if (/chart|graph|plot/i.test(p)) coreExcel.add('create_excel_chart');
+      if (/table/i.test(p) || needsVisualReport) coreExcel.add('create_excel_table');
+      if (/chart|graph|plot/i.test(p) || needsVisualReport) coreExcel.add('create_excel_chart');
+      if (needsVisualReport) {
+        coreExcel.add('excel_build_visual_dashboard');
+        coreExcel.add('excel_insert_smartart_diagram');
+      }
       if (/highlight|flag|color|colour/i.test(p)) coreExcel.add('highlight_audit_cells');
       if (/formula|error|#ref|#name|#div|#value|#n\/a/i.test(p)) coreExcel.add('diagnose_and_fix_formula_errors');
       if (needsWeb) {
@@ -3155,6 +3552,1347 @@
       }
     }
 
+    /*************************************************************************
+     * 5C. ZERO-COST IN-BROWSER VISUAL STUDIO (CHARTS & SMARTART DIAGRAMS)
+     *************************************************************************/
+    const VISUAL_THEMES = {
+      corporate_navy: {
+        bg: '#ffffff',
+        cardBg: '#f8fafc',
+        border: '#cbd5e1',
+        headerBg: '#0f294a',
+        headerText: '#ffffff',
+        text: '#0f172a',
+        muted: '#475569',
+        grid: '#e2e8f0',
+        primary: '#0f4c81',
+        accent: '#0d9488',
+        warm: '#d97706',
+        danger: '#dc2626',
+        palette: ['#0f4c81', '#0d9488', '#d97706', '#2563eb', '#7c3aed', '#e11d48']
+      },
+      obsidian_neon: {
+        bg: '#0b0e14',
+        cardBg: '#121722',
+        border: '#28334a',
+        headerBg: '#050608',
+        headerText: '#00f5d4',
+        text: '#f1f5f9',
+        muted: '#94a3b8',
+        grid: '#1e293b',
+        primary: '#00f5d4',
+        accent: '#00bbf9',
+        warm: '#f59e0b',
+        danger: '#ff2a85',
+        palette: ['#00f5d4', '#00bbf9', '#f59e0b', '#a78bfa', '#10b981', '#ff2a85']
+      },
+      emerald_finance: {
+        bg: '#ffffff',
+        cardBg: '#f0fdf4',
+        border: '#bbf7d0',
+        headerBg: '#064e3b',
+        headerText: '#ffffff',
+        text: '#064e3b',
+        muted: '#475569',
+        grid: '#e2e8f0',
+        primary: '#047857',
+        accent: '#0284c7',
+        warm: '#d97706',
+        danger: '#dc2626',
+        palette: ['#047857', '#0284c7', '#d97706', '#059669', '#4f46e5', '#be123c']
+      },
+      clean_light: {
+        bg: '#ffffff',
+        cardBg: '#f8fafc',
+        border: '#e2e8f0',
+        headerBg: '#1e293b',
+        headerText: '#ffffff',
+        text: '#0f172a',
+        muted: '#64748b',
+        grid: '#e2e8f0',
+        primary: '#2563eb',
+        accent: '#0f766e',
+        warm: '#ea580c',
+        danger: '#e11d48',
+        palette: ['#2563eb', '#0f766e', '#ea580c', '#7c3aed', '#0891b2', '#db2777']
+      }
+    };
+
+    function getVisualTheme(themeKey) {
+      return VISUAL_THEMES[String(themeKey || '').toLowerCase()] || VISUAL_THEMES.corporate_navy;
+    }
+
+    function drawRoundedRectPath(ctx, x, y, w, h, r) {
+      const rad = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rad, y);
+      ctx.lineTo(x + w - rad, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+      ctx.lineTo(x + w, y + h - rad);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+      ctx.lineTo(x + rad, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+      ctx.lineTo(x, y + rad);
+      ctx.quadraticCurveTo(x, y, x + rad, y);
+      ctx.closePath();
+    }
+
+    function drawWrappedText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 4, align = 'left') {
+      const words = String(text || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+      const lines = [];
+      let line = '';
+      for (const word of words) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width > maxWidth && line) {
+          lines.push(line);
+          line = word;
+          if (lines.length >= maxLines) break;
+        } else {
+          line = test;
+        }
+      }
+      if (line && lines.length < maxLines) lines.push(line);
+      if (lines.length === maxLines && words.length > 0) {
+        const last = lines[maxLines - 1];
+        if (ctx.measureText(last).width > maxWidth) {
+          lines[maxLines - 1] = last.slice(0, Math.max(4, Math.floor(last.length * 0.8))) + '…';
+        }
+      }
+      ctx.textAlign = align;
+      lines.forEach((ln, idx) => ctx.fillText(ln, x, y + idx * lineHeight));
+      return y + lines.length * lineHeight;
+    }
+
+    function formatCompactMetric(val, prefix = '', suffix = '') {
+      const num = Number(val);
+      if (!Number.isFinite(num)) return String(val ?? '');
+      const abs = Math.abs(num);
+      const sign = num < 0 ? '-' : '';
+      const isInr = String(prefix).includes('₹');
+      let body;
+      if (isInr) {
+        if (abs >= 10000000) body = `${(abs / 10000000).toFixed(2)}Cr`;
+        else if (abs >= 100000) body = `${(abs / 100000).toFixed(2)}L`;
+        else if (abs >= 1000) body = `${(abs / 1000).toFixed(1)}K`;
+        else body = abs % 1 === 0 ? String(abs) : abs.toFixed(1);
+      } else {
+        if (abs >= 1000000000) body = `${(abs / 1000000000).toFixed(2)}B`;
+        else if (abs >= 1000000) body = `${(abs / 1000000).toFixed(2)}M`;
+        else if (abs >= 1000) body = `${(abs / 1000).toFixed(1)}K`;
+        else body = abs % 1 === 0 ? String(abs) : abs.toFixed(1);
+      }
+      return `${sign}${prefix}${body}${suffix}`;
+    }
+
+    function renderChartToPngBase64(spec = {}) {
+      const W = 1200;
+      const H = 660;
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d');
+      const th = getVisualTheme(spec.theme);
+      const chartType = String(spec.chartType || spec.type || 'column').toLowerCase();
+      const prefix = String(spec.valuePrefix || '');
+      const suffix = String(spec.valueSuffix || '');
+      const labels = Array.isArray(spec.labels) && spec.labels.length ? spec.labels.map(String) : ['Item 1', 'Item 2', 'Item 3'];
+
+      let series = Array.isArray(spec.series) && spec.series.length
+        ? spec.series.map((s, idx) => ({
+            name: String(s.name || `Series ${idx + 1}`),
+            data: Array.isArray(s.data) ? s.data.map(v => Number(v) || 0) : []
+          }))
+        : [{ name: String(spec.seriesName || 'Value'), data: Array.isArray(spec.values) ? spec.values.map(v => Number(v) || 0) : [10, 20, 30] }];
+
+      // Background + outer executive frame
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+      drawRoundedRectPath(ctx, 14, 14, W - 28, H - 28, 18);
+      ctx.fillStyle = th.bg;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = th.border;
+      ctx.stroke();
+
+      // Top accent bar
+      drawRoundedRectPath(ctx, 36, 34, 8, 52, 4);
+      ctx.fillStyle = th.primary;
+      ctx.fill();
+
+      // Title & Subtitle
+      ctx.fillStyle = th.text;
+      ctx.font = '700 28px Inter, Segoe UI, Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(String(spec.title || 'Performance Chart').slice(0, 68), 58, 62);
+      if (spec.subtitle) {
+        ctx.fillStyle = th.muted;
+        ctx.font = '400 17px Inter, Segoe UI, Arial, sans-serif';
+        ctx.fillText(String(spec.subtitle).slice(0, 95), 58, 88);
+      }
+
+      // Legend for multi-series Cartesian charts
+      if ((chartType === 'column' || chartType === 'bar' || chartType === 'line') && series.length > 1) {
+        let lx = W - 44;
+        ctx.font = '600 15px Inter, Segoe UI, Arial, sans-serif';
+        for (let i = series.length - 1; i >= 0; i--) {
+          const label = series[i].name.slice(0, 22);
+          const tw = ctx.measureText(label).width;
+          lx -= tw + 26;
+          ctx.fillStyle = th.palette[i % th.palette.length];
+          drawRoundedRectPath(ctx, lx, 44, 14, 14, 3);
+          ctx.fill();
+          ctx.fillStyle = th.text;
+          ctx.textAlign = 'left';
+          ctx.fillText(label, lx + 20, 56);
+          lx -= 14;
+        }
+      }
+
+      if (chartType === 'donut' || chartType === 'pie') {
+        const vals = series[0].data.map(v => Math.max(0, v));
+        const total = vals.reduce((a, b) => a + b, 0) || 1;
+        const cx = 360;
+        const cy = 375;
+        const outerR = 200;
+        const innerR = chartType === 'donut' ? 112 : 0;
+        let angle = -Math.PI / 2;
+
+        vals.forEach((v, idx) => {
+          const sweep = (v / total) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, outerR, angle, angle + sweep);
+          ctx.closePath();
+          ctx.fillStyle = th.palette[idx % th.palette.length];
+          ctx.fill();
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = th.bg;
+          ctx.stroke();
+          angle += sweep;
+        });
+
+        if (innerR > 0) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+          ctx.fillStyle = th.bg;
+          ctx.fill();
+          ctx.fillStyle = th.muted;
+          ctx.font = '600 16px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('TOTAL', cx, cy - 10);
+          ctx.fillStyle = th.text;
+          ctx.font = '700 28px Inter, Segoe UI, Arial, sans-serif';
+          ctx.fillText(formatCompactMetric(total, prefix, suffix), cx, cy + 24);
+        }
+
+        // Right-side Legend with % and formatted values
+        const legX = 635;
+        let legY = 165;
+        const maxLeg = Math.min(labels.length, 10);
+        for (let i = 0; i < maxLeg; i++) {
+          const pct = ((vals[i] || 0) / total) * 100;
+          const color = th.palette[i % th.palette.length];
+          drawRoundedRectPath(ctx, legX, legY, 510, 40, 8);
+          ctx.fillStyle = th.cardBg;
+          ctx.fill();
+          ctx.fillStyle = color;
+          drawRoundedRectPath(ctx, legX + 12, legY + 12, 16, 16, 4);
+          ctx.fill();
+          ctx.fillStyle = th.text;
+          ctx.font = '600 16px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(labels[i].slice(0, 26), legX + 38, legY + 26);
+          ctx.fillStyle = th.muted;
+          ctx.font = '600 15px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(`${formatCompactMetric(vals[i] || 0, prefix, suffix)} (${pct.toFixed(1)}%)`, legX + 494, legY + 26);
+          legY += 48;
+        }
+      } else if (chartType === 'bar') {
+        const plot = { x: 250, y: 125, w: 865, h: 465 };
+        const vals = series[0].data;
+        const maxVal = Math.max(1, ...vals.map(v => Math.abs(v))) * 1.15;
+        const count = Math.min(labels.length, 12);
+        const rowH = plot.h / Math.max(1, count);
+        const barH = Math.min(36, rowH * 0.62);
+
+        // Vertical gridlines
+        ctx.strokeStyle = th.grid;
+        ctx.lineWidth = 1;
+        for (let g = 0; g <= 4; g++) {
+          const gx = plot.x + (plot.w * g) / 4;
+          ctx.beginPath();
+          ctx.moveTo(gx, plot.y);
+          ctx.lineTo(gx, plot.y + plot.h);
+          ctx.stroke();
+          ctx.fillStyle = th.muted;
+          ctx.font = '500 14px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(formatCompactMetric((maxVal * g) / 4, prefix, suffix), gx, plot.y + plot.h + 24);
+        }
+
+        for (let i = 0; i < count; i++) {
+          const cy = plot.y + i * rowH + (rowH - barH) / 2;
+          const v = Math.max(0, vals[i] || 0);
+          const bw = Math.max(4, (v / maxVal) * plot.w);
+          ctx.fillStyle = th.text;
+          ctx.font = '600 16px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(labels[i].slice(0, 24), plot.x - 14, cy + barH * 0.72);
+
+          drawRoundedRectPath(ctx, plot.x, cy, bw, barH, 6);
+          ctx.fillStyle = th.palette[i % th.palette.length];
+          ctx.fill();
+
+          ctx.fillStyle = th.text;
+          ctx.font = '700 15px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(formatCompactMetric(v, prefix, suffix), plot.x + bw + 10, cy + barH * 0.72);
+        }
+      } else if (chartType === 'waterfall') {
+        const plot = { x: 96, y: 125, w: 1055, h: 430 };
+        const vals = series[0].data;
+        const totalsSet = new Set(Array.isArray(spec.totalIndices) ? spec.totalIndices : [0, vals.length - 1]);
+        let running = 0;
+        const bars = vals.map((v, idx) => {
+          if (totalsSet.has(idx)) {
+            const start = 0;
+            const end = idx === 0 ? v : running;
+            if (idx === 0) running = v;
+            return { label: labels[idx] || `Step ${idx + 1}`, start, end, val: end, isTotal: true };
+          }
+          const start = running;
+          running += v;
+          return { label: labels[idx] || `Step ${idx + 1}`, start, end: running, val: v, isTotal: false };
+        });
+        const allPts = bars.flatMap(b => [b.start, b.end, 0]);
+        const minV = Math.min(0, ...allPts);
+        const maxV = Math.max(1, ...allPts) * 1.15;
+        const span = Math.max(1, maxV - minV);
+        const yOf = (val) => plot.y + plot.h - ((val - minV) / span) * plot.h;
+
+        ctx.strokeStyle = th.grid;
+        ctx.lineWidth = 1;
+        for (let g = 0; g <= 4; g++) {
+          const y = plot.y + (plot.h * g) / 4;
+          ctx.beginPath();
+          ctx.moveTo(plot.x, y);
+          ctx.lineTo(plot.x + plot.w, y);
+          ctx.stroke();
+          const tickVal = maxV - (span * g) / 4;
+          ctx.fillStyle = th.muted;
+          ctx.font = '500 14px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(formatCompactMetric(tickVal, prefix, suffix), plot.x - 10, y + 5);
+        }
+
+        const stepW = plot.w / Math.max(1, bars.length);
+        const bw = Math.min(82, stepW * 0.56);
+        bars.forEach((b, i) => {
+          const bx = plot.x + i * stepW + (stepW - bw) / 2;
+          const y1 = yOf(b.start);
+          const y2 = yOf(b.end);
+          const topY = Math.min(y1, y2);
+          const h = Math.max(4, Math.abs(y2 - y1));
+          drawRoundedRectPath(ctx, bx, topY, bw, h, 5);
+          ctx.fillStyle = b.isTotal ? th.primary : (b.val >= 0 ? '#10b981' : th.danger);
+          ctx.fill();
+
+          if (i < bars.length - 1) {
+            ctx.strokeStyle = th.muted;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(bx + bw, y2);
+            ctx.lineTo(bx + stepW, y2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          ctx.fillStyle = th.text;
+          ctx.font = '700 14px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(formatCompactMetric(b.val, prefix, suffix), bx + bw / 2, topY - 8);
+          ctx.fillStyle = th.muted;
+          ctx.font = '600 14px Inter, Segoe UI, Arial, sans-serif';
+          ctx.fillText(b.label.slice(0, 14), bx + bw / 2, plot.y + plot.h + 26);
+        });
+      } else {
+        // Column or Line chart
+        const plot = { x: 98, y: 125, w: 1055, h: 430 };
+        const flatVals = series.flatMap(s => s.data);
+        const maxV = Math.max(1, ...flatVals) * 1.15;
+        const minV = Math.min(0, ...flatVals);
+        const span = Math.max(1, maxV - minV);
+        const yOf = (v) => plot.y + plot.h - ((v - minV) / span) * plot.h;
+
+        ctx.strokeStyle = th.grid;
+        ctx.lineWidth = 1;
+        for (let g = 0; g <= 4; g++) {
+          const y = plot.y + (plot.h * g) / 4;
+          ctx.beginPath();
+          ctx.moveTo(plot.x, y);
+          ctx.lineTo(plot.x + plot.w, y);
+          ctx.stroke();
+          const tickVal = maxV - (span * g) / 4;
+          ctx.fillStyle = th.muted;
+          ctx.font = '500 14px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(formatCompactMetric(tickVal, prefix, suffix), plot.x - 10, y + 5);
+        }
+
+        const catCount = Math.max(1, labels.length);
+        const groupW = plot.w / catCount;
+
+        if (chartType === 'line') {
+          series.forEach((s, sIdx) => {
+            const color = th.palette[sIdx % th.palette.length];
+            const pts = labels.map((_, i) => ({
+              x: plot.x + i * groupW + groupW / 2,
+              y: yOf(s.data[i] ?? 0),
+              v: s.data[i] ?? 0
+            }));
+            if (sIdx === 0 && pts.length > 1) {
+              ctx.beginPath();
+              ctx.moveTo(pts[0].x, yOf(Math.max(0, minV)));
+              pts.forEach(p => ctx.lineTo(p.x, p.y));
+              ctx.lineTo(pts[pts.length - 1].x, yOf(Math.max(0, minV)));
+              ctx.closePath();
+              ctx.fillStyle = `${color}22`;
+              ctx.fill();
+            }
+            ctx.beginPath();
+            pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 4;
+            ctx.stroke();
+            pts.forEach((p) => {
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+              ctx.fillStyle = color;
+              ctx.fill();
+              ctx.lineWidth = 2;
+              ctx.strokeStyle = th.bg;
+              ctx.stroke();
+              if (series.length <= 2 && labels.length <= 12) {
+                ctx.fillStyle = th.text;
+                ctx.font = '700 13px Inter, Segoe UI, Arial, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(formatCompactMetric(p.v, prefix, suffix), p.x, p.y - 12);
+              }
+            });
+          });
+        } else {
+          const sCount = series.length;
+          const barGap = 4;
+          const barW = Math.min(58, Math.max(10, (groupW * 0.7) / sCount - barGap));
+          const clusterW = sCount * barW + (sCount - 1) * barGap;
+          const zeroY = yOf(0);
+          labels.forEach((_, i) => {
+            const startX = plot.x + i * groupW + (groupW - clusterW) / 2;
+            series.forEach((s, sIdx) => {
+              const v = s.data[i] ?? 0;
+              const valY = yOf(v);
+              const bx = startX + sIdx * (barW + barGap);
+              const topY = Math.min(zeroY, valY);
+              const bh = Math.max(3, Math.abs(valY - zeroY));
+              drawRoundedRectPath(ctx, bx, topY, barW, bh, 5);
+              ctx.fillStyle = sCount === 1 ? th.palette[i % th.palette.length] : th.palette[sIdx % th.palette.length];
+              ctx.fill();
+              if (labels.length <= 10 && sCount <= 2) {
+                ctx.fillStyle = th.text;
+                ctx.font = '700 13px Inter, Segoe UI, Arial, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(formatCompactMetric(v, prefix, suffix), bx + barW / 2, topY - 7);
+              }
+            });
+          });
+        }
+
+        // X-axis category labels
+        labels.forEach((lbl, i) => {
+          const cx = plot.x + i * groupW + groupW / 2;
+          ctx.fillStyle = th.muted;
+          ctx.font = '600 14px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(lbl.slice(0, labels.length > 8 ? 10 : 16), cx, plot.y + plot.h + 26);
+        });
+      }
+
+      if (spec.footnote) {
+        ctx.fillStyle = th.muted;
+        ctx.font = '400 13px Inter, Segoe UI, Arial, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(String(spec.footnote).slice(0, 120), 40, H - 28);
+      }
+
+      return {
+        base64: canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, ''),
+        mimeType: 'image/png',
+        width: W,
+        height: H
+      };
+    }
+
+    function renderSmartArtDiagramToPngBase64(spec = {}) {
+      const W = 1360;
+      const H = 640;
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d');
+      const th = getVisualTheme(spec.theme);
+      const layout = String(spec.layout || 'process').toLowerCase();
+      const rawItems = Array.isArray(spec.items) && spec.items.length ? spec.items : [
+        { title: 'Step 1: Collect', subtitle: 'Gather workbook & document inputs' },
+        { title: 'Step 2: Reconcile', subtitle: 'Verify controls & variances' },
+        { title: 'Step 3: Report', subtitle: 'Publish executive sign-off' }
+      ];
+      const items = rawItems.slice(0, 6).map((it, idx) => typeof it === 'string'
+        ? { title: it, subtitle: '', badge: String(idx + 1), points: [] }
+        : {
+            title: String(it.title || `Item ${idx + 1}`),
+            subtitle: String(it.subtitle || it.description || ''),
+            badge: String(it.badge || idx + 1),
+            points: Array.isArray(it.points) ? it.points.map(String) : []
+          }
+      );
+
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+      drawRoundedRectPath(ctx, 14, 14, W - 28, H - 28, 18);
+      ctx.fillStyle = th.bg;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = th.border;
+      ctx.stroke();
+
+      // Header Banner
+      drawRoundedRectPath(ctx, 34, 30, W - 68, 76, 12);
+      ctx.fillStyle = th.headerBg;
+      ctx.fill();
+      ctx.fillStyle = th.headerText;
+      ctx.font = '700 28px Inter, Segoe UI, Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(String(spec.title || 'Strategic Overview').slice(0, 72), 58, 66);
+      if (spec.subtitle) {
+        ctx.fillStyle = th.headerText + 'cc';
+        ctx.font = '400 16px Inter, Segoe UI, Arial, sans-serif';
+        ctx.fillText(String(spec.subtitle).slice(0, 100), 58, 92);
+      }
+
+      const area = { x: 40, y: 132, w: W - 80, h: H - 170 };
+
+      if (layout === 'pillars' || layout === 'comparison') {
+        const n = items.length;
+        const gap = 22;
+        const cardW = (area.w - gap * (n - 1)) / n;
+        items.forEach((it, i) => {
+          const cx = area.x + i * (cardW + gap);
+          const color = th.palette[i % th.palette.length];
+          drawRoundedRectPath(ctx, cx, area.y, cardW, area.h, 14);
+          ctx.fillStyle = th.cardBg;
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = th.border;
+          ctx.stroke();
+
+          drawRoundedRectPath(ctx, cx, area.y, cardW, 56, 14);
+          ctx.fillStyle = color;
+          ctx.fill();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 20px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(`${it.title}`.slice(0, 26), cx + cardW / 2, area.y + 36);
+
+          let ty = area.y + 84;
+          if (it.subtitle) {
+            ctx.fillStyle = th.text;
+            ctx.font = '600 16px Inter, Segoe UI, Arial, sans-serif';
+            ty = drawWrappedText(ctx, it.subtitle, cx + 18, ty, cardW - 36, 24, 4, 'left') + 14;
+          }
+          it.points.slice(0, 5).forEach((pt) => {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(cx + 24, ty - 5, 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = th.muted;
+            ctx.font = '500 15px Inter, Segoe UI, Arial, sans-serif';
+            ty = drawWrappedText(ctx, pt, cx + 36, ty, cardW - 52, 22, 3, 'left') + 8;
+          });
+        });
+      } else if (layout === 'timeline') {
+        const trackY = area.y + 215;
+        ctx.strokeStyle = th.primary;
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(area.x + 50, trackY);
+        ctx.lineTo(area.x + area.w - 50, trackY);
+        ctx.stroke();
+
+        const n = items.length;
+        const stepW = area.w / n;
+        items.forEach((it, i) => {
+          const cx = area.x + i * stepW + stepW / 2;
+          const color = th.palette[i % th.palette.length];
+          const isTop = i % 2 === 0;
+          const cardW = Math.min(260, stepW - 14);
+          const cardH = 165;
+          const cy = isTop ? trackY - cardH - 36 : trackY + 36;
+
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(cx, trackY);
+          ctx.lineTo(cx, isTop ? cy + cardH : cy);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(cx, trackY, 16, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 14px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(it.badge.slice(0, 4), cx, trackY + 5);
+
+          drawRoundedRectPath(ctx, cx - cardW / 2, cy, cardW, cardH, 12);
+          ctx.fillStyle = th.cardBg;
+          ctx.fill();
+          ctx.strokeStyle = color;
+          ctx.stroke();
+
+          ctx.fillStyle = th.text;
+          ctx.font = '700 17px Inter, Segoe UI, Arial, sans-serif';
+          const nextY = drawWrappedText(ctx, it.title, cx - cardW / 2 + 14, cy + 28, cardW - 28, 22, 2, 'left');
+          ctx.fillStyle = th.muted;
+          ctx.font = '400 14px Inter, Segoe UI, Arial, sans-serif';
+          drawWrappedText(ctx, it.subtitle || it.points.join(' • '), cx - cardW / 2 + 14, nextY + 8, cardW - 28, 20, 4, 'left');
+        });
+      } else if (layout === 'cycle' || layout === 'hub_spoke') {
+        const cx = area.x + area.w / 2;
+        const cy = area.y + area.h / 2;
+        const ringR = layout === 'cycle' ? 185 : 195;
+        const n = items.length;
+
+        // Center Hub
+        drawRoundedRectPath(ctx, cx - 120, cy - 50, 240, 100, 50);
+        ctx.fillStyle = th.headerBg;
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = th.primary;
+        ctx.stroke();
+        ctx.fillStyle = th.headerText;
+        ctx.font = '700 19px Inter, Segoe UI, Arial, sans-serif';
+        ctx.textAlign = 'center';
+        drawWrappedText(ctx, spec.centerLabel || spec.title || 'Core Goal', cx, cy - 6, 205, 24, 2, 'center');
+
+        if (layout === 'cycle') {
+          ctx.beginPath();
+          ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+          ctx.strokeStyle = th.border;
+          ctx.lineWidth = 4;
+          ctx.stroke();
+        }
+
+        items.forEach((it, i) => {
+          const ang = -Math.PI / 2 + (i * Math.PI * 2) / n;
+          const nx = cx + Math.cos(ang) * (ringR + 90);
+          const ny = cy + Math.sin(ang) * (ringR - 5);
+          const color = th.palette[i % th.palette.length];
+
+          if (layout === 'hub_spoke') {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(ang) * 115, cy + Math.sin(ang) * 48);
+            ctx.lineTo(nx, ny);
+            ctx.stroke();
+          }
+
+          const nw = 255;
+          const nh = 96;
+          drawRoundedRectPath(ctx, nx - nw / 2, ny - nh / 2, nw, nh, 12);
+          ctx.fillStyle = th.cardBg;
+          ctx.fill();
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = color;
+          ctx.stroke();
+
+          ctx.fillStyle = color;
+          ctx.font = '700 16px Inter, Segoe UI, Arial, sans-serif';
+          const nextY = drawWrappedText(ctx, `${it.badge}. ${it.title}`, nx - nw / 2 + 14, ny - nh / 2 + 26, nw - 28, 20, 2, 'left');
+          ctx.fillStyle = th.muted;
+          ctx.font = '400 13px Inter, Segoe UI, Arial, sans-serif';
+          drawWrappedText(ctx, it.subtitle || it.points.join(' • '), nx - nw / 2 + 14, nextY + 4, nw - 28, 18, 2, 'left');
+        });
+      } else {
+        // Default: 'process' horizontal chevron/step flow
+        const n = items.length;
+        const arrowGap = 36;
+        const boxW = (area.w - arrowGap * (n - 1)) / n;
+        const boxH = Math.min(340, area.h - 40);
+        const topY = area.y + (area.h - boxH) / 2;
+
+        items.forEach((it, i) => {
+          const bx = area.x + i * (boxW + arrowGap);
+          const color = th.palette[i % th.palette.length];
+
+          drawRoundedRectPath(ctx, bx, topY, boxW, boxH, 14);
+          ctx.fillStyle = th.cardBg;
+          ctx.fill();
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = color;
+          ctx.stroke();
+
+          // Step circle badge
+          ctx.beginPath();
+          ctx.arc(bx + boxW / 2, topY + 44, 24, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 20px Inter, Segoe UI, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(it.badge.slice(0, 3), bx + boxW / 2, topY + 51);
+
+          ctx.fillStyle = th.text;
+          ctx.font = '700 19px Inter, Segoe UI, Arial, sans-serif';
+          const afterTitle = drawWrappedText(ctx, it.title, bx + boxW / 2, topY + 96, boxW - 28, 25, 2, 'center');
+
+          ctx.fillStyle = th.muted;
+          ctx.font = '400 15px Inter, Segoe UI, Arial, sans-serif';
+          const descText = it.subtitle || it.points.join(' • ');
+          drawWrappedText(ctx, descText, bx + boxW / 2, afterTitle + 12, boxW - 28, 22, 6, 'center');
+
+          // Connector arrow between cards
+          if (i < n - 1) {
+            const ax = bx + boxW + 6;
+            const ay = topY + boxH / 2;
+            ctx.fillStyle = th.primary;
+            ctx.beginPath();
+            ctx.moveTo(ax, ay - 12);
+            ctx.lineTo(ax + 16, ay);
+            ctx.lineTo(ax, ay + 12);
+            ctx.closePath();
+            ctx.fill();
+          }
+        });
+      }
+
+      return {
+        base64: canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, ''),
+        mimeType: 'image/png',
+        width: W,
+        height: H
+      };
+    }
+
+    async function insertBase64VisualOnHost({ base64, mimeType = 'image/png', caption = '', hostOpts = {} }) {
+      const host = appState.officeHost || 'Preview';
+      let placementResult = 'Displayed in chat preview (open inside Word, PowerPoint, Excel, or Outlook to auto-insert)';
+
+      if (host === 'Word' && window.Word && typeof window.Word.run === 'function') {
+        placementResult = await window.Word.run(async (context) => {
+          const body = context.document.body;
+          const widthPts = Number(hostOpts.widthPx) || 460;
+          const placement = hostOpts.placement || (hostOpts.targetParagraphText ? 'AfterParagraph' : 'End');
+          let pic = null;
+          let locationLabel = placement;
+
+          if (placement === 'AfterParagraph' && hostOpts.targetParagraphText) {
+            const phrase = String(hostOpts.targetParagraphText).trim().slice(0, 120);
+            const results = body.search(phrase, { matchCase: false, ignorePunct: true });
+            results.load('items');
+            await context.sync();
+            if (results.items && results.items.length > 0) {
+              const targetPara = results.items[0].paragraphs.getFirst();
+              const imgPara = targetPara.insertParagraph('', window.Word.InsertLocation.after);
+              pic = imgPara.insertInlinePictureFromBase64(base64, window.Word.InsertLocation.start);
+              imgPara.alignment = window.Word.Alignment.centered;
+              if (caption) {
+                const capPara = imgPara.insertParagraph(caption, window.Word.InsertLocation.after);
+                capPara.alignment = window.Word.Alignment.centered;
+                capPara.font.italic = true;
+                capPara.font.size = 9.5;
+                capPara.font.color = '#555555';
+              }
+              locationLabel = `Inserted after paragraph "${phrase.slice(0, 40)}"`;
+            }
+          }
+
+          if (!pic && placement === 'AtCursor') {
+            const sel = context.document.getSelection();
+            pic = sel.insertInlinePictureFromBase64(base64, window.Word.InsertLocation.after);
+            locationLabel = 'Inserted at cursor in Word';
+          }
+
+          if (!pic) {
+            const loc = placement === 'Start' ? window.Word.InsertLocation.start : window.Word.InsertLocation.end;
+            const imgPara = body.insertParagraph('', loc);
+            pic = imgPara.insertInlinePictureFromBase64(base64, window.Word.InsertLocation.start);
+            imgPara.alignment = window.Word.Alignment.centered;
+            if (caption) {
+              const capPara = imgPara.insertParagraph(caption, window.Word.InsertLocation.after);
+              capPara.alignment = window.Word.Alignment.centered;
+              capPara.font.italic = true;
+              capPara.font.size = 9.5;
+              capPara.font.color = '#555555';
+            }
+            locationLabel = placement === 'Start' ? 'Inserted at top of Word document' : 'Inserted into Word document';
+          }
+
+          if (pic) {
+            pic.lockAspectRatio = true;
+            pic.width = widthPts;
+          }
+          await context.sync();
+          return locationLabel;
+        });
+      } else if (host === 'PowerPoint') {
+        const placement = hostOpts.placement || (hostOpts.newSlide ? 'NewSlide' : 'ActiveSlide');
+        const widthPts = Number(hostOpts.widthPx) || 480;
+        const heightPts = Number(hostOpts.heightPx) || Math.round(widthPts * 0.54);
+        const leftPts = Number(hostOpts.left) || 240;
+        const topPts = Number(hostOpts.top) || 120;
+
+        if (window.PowerPoint && typeof window.PowerPoint.run === 'function') {
+          try {
+            placementResult = await window.PowerPoint.run(async (context) => {
+              const slides = context.presentation.slides;
+              if (placement === 'NewSlide') {
+                slides.add();
+                await context.sync();
+              }
+              slides.load('items');
+              await context.sync();
+              const idx = placement === 'NewSlide'
+                ? slides.items.length - 1
+                : Math.min(slides.items.length - 1, Math.max(0, (Number(hostOpts.slideNumber) || slides.items.length) - 1));
+              const targetSlide = slides.items[idx];
+              if (targetSlide && placement === 'NewSlide' && hostOpts.slideTitle && targetSlide.shapes && typeof targetSlide.shapes.addTextBox === 'function') {
+                const tb = targetSlide.shapes.addTextBox(String(hostOpts.slideTitle), { left: 44, top: 24, width: 870, height: 52 });
+                try { tb.textFrame.textRange.font.bold = true; tb.textFrame.textRange.font.size = 24; } catch (_) {}
+              }
+              if (targetSlide && targetSlide.shapes && typeof targetSlide.shapes.addPicture === 'function') {
+                targetSlide.shapes.addPicture(base64, { left: leftPts, top: topPts, width: widthPts, height: heightPts });
+                await context.sync();
+                return placement === 'NewSlide' ? 'Inserted on new PowerPoint slide' : `Inserted on PowerPoint slide ${idx + 1}`;
+              }
+              throw new Error('use_common_api');
+            });
+          } catch (_) {
+            placementResult = '';
+          }
+        }
+
+        if (!placementResult && window.Office && window.Office.context && window.Office.context.document) {
+          placementResult = await new Promise((resolve) => {
+            window.Office.context.document.setSelectedDataAsync(
+              base64,
+              {
+                coercionType: window.Office.CoercionType.Image,
+                imageLeft: placement === 'NewSlide' ? 140 : leftPts,
+                imageTop: placement === 'NewSlide' ? 105 : topPts,
+                imageWidth: widthPts
+              },
+              (res) => {
+                resolve(res.status === window.Office.AsyncResultStatus.Succeeded
+                  ? (placement === 'NewSlide' ? 'Inserted on new PowerPoint slide' : 'Inserted on active PowerPoint slide')
+                  : `Generated in chat (PowerPoint insert note: ${res.error?.message || 'select slide first'})`);
+              }
+            );
+          });
+        }
+      } else if (host === 'Excel' && window.Excel && typeof window.Excel.run === 'function') {
+        placementResult = await window.Excel.run(async (context) => {
+          const sheets = context.workbook.worksheets;
+          const active = sheets.getActiveWorksheet();
+          const targetSheet = await resolveWorksheetInExcel(context, sheets, hostOpts.sheetName || '', active);
+          const imgShape = targetSheet.shapes.addImage(base64);
+          imgShape.lockAspectRatio = true;
+          imgShape.width = Number(hostOpts.widthPx) || 520;
+          imgShape.left = Number(hostOpts.left) || 32;
+          imgShape.top = Number(hostOpts.top) || 32;
+          await context.sync();
+          return `Inserted on Excel sheet "${targetSheet.name || 'Active'}"`;
+        });
+      } else if (host === 'Outlook' && window.Office && window.Office.context && window.Office.context.mailbox && window.Office.context.mailbox.item) {
+        const item = window.Office.context.mailbox.item;
+        if (typeof item.body.setSelectedDataAsync === 'function' || typeof item.body.prependAsync === 'function') {
+          const widthPx = Number(hostOpts.widthPx) || 460;
+          const imgHtml = `<div style="margin:12px 0;text-align:center;"><img src="data:${mimeType};base64,${base64}" style="max-width:100%;width:${widthPx}px;border-radius:6px;" />${caption ? `<div style="font-size:10pt;color:#555555;font-style:italic;margin-top:4px;">${escapeHtml(caption)}</div>` : ''}</div>`;
+          placementResult = await new Promise((resolve) => {
+            const fn = item.body.setSelectedDataAsync ? item.body.setSelectedDataAsync.bind(item.body) : item.body.prependAsync.bind(item.body);
+            fn(imgHtml, { coercionType: window.Office.CoercionType.Html }, (r) => {
+              resolve(r.status === window.Office.AsyncResultStatus.Succeeded
+                ? 'Inserted into active Outlook draft'
+                : `Generated in chat (Outlook note: ${r.error?.message || 'switch to Compose mode'})`);
+            });
+          });
+        }
+      }
+
+      return placementResult || 'Displayed in chat preview';
+    }
+
+    function buildWordReportHeaderHtml(args, theme) {
+      const paperBgAccent = theme.headerBg && theme.headerBg !== '#ffffff' ? theme.headerBg : '#0f294a';
+      const paperAccent = theme.bg === '#020617' ? '#0d9488' : (theme.primary || '#1d4ed8');
+      const font = "font-family:'Segoe UI',Calibri,Arial,sans-serif;";
+      const parts = [];
+
+      parts.push(
+        `<table style="width:100%;border-collapse:collapse;margin-bottom:12px;${font}">` +
+        `<tr><td style="background-color:${paperBgAccent};color:#ffffff;padding:16px 18px;border-bottom:4px solid ${paperAccent};">` +
+        `<div style="font-size:19pt;font-weight:700;line-height:1.2;margin:0;color:#ffffff;">${escapeHtml(args.reportTitle || 'Executive Report')}</div>` +
+        (args.subtitle ? `<div style="font-size:10.5pt;color:#cbd5e1;margin-top:5px;">${escapeHtml(args.subtitle)}</div>` : '') +
+        `</td></tr></table>`
+      );
+
+      const meta = Array.isArray(args.metadata) ? args.metadata.filter(m => m && m.label) : [];
+      if (meta.length > 0) {
+        let metaRows = '';
+        for (let i = 0; i < meta.length; i += 2) {
+          const left = meta[i];
+          const right = meta[i + 1];
+          metaRows += '<tr>' +
+            `<td style="width:50%;padding:6px 10px;border:1px solid #cbd5e1;background-color:#f8fafc;font-size:9.5pt;">` +
+            `<span style="color:#64748b;font-weight:700;text-transform:uppercase;font-size:8.5pt;">${escapeHtml(left.label)}: </span>` +
+            `<span style="color:#0f172a;font-weight:600;">${escapeHtml(left.value ?? '')}</span></td>` +
+            (right
+              ? `<td style="width:50%;padding:6px 10px;border:1px solid #cbd5e1;background-color:#f8fafc;font-size:9.5pt;">` +
+                `<span style="color:#64748b;font-weight:700;text-transform:uppercase;font-size:8.5pt;">${escapeHtml(right.label)}: </span>` +
+                `<span style="color:#0f172a;font-weight:600;">${escapeHtml(right.value ?? '')}</span></td>`
+              : `<td style="width:50%;padding:6px 10px;border:1px solid #cbd5e1;background-color:#f8fafc;"></td>`) +
+            '</tr>';
+        }
+        parts.push(`<table style="width:100%;border-collapse:collapse;margin-bottom:12px;${font}">${metaRows}</table>`);
+      }
+
+      const kpis = Array.isArray(args.kpis) ? args.kpis.slice(0, 4).filter(k => k && k.label) : [];
+      if (kpis.length > 0) {
+        const colW = Math.floor(100 / kpis.length);
+        const cells = kpis.map((k, idx) => {
+          const topCol = theme.palette[idx % theme.palette.length] || paperAccent;
+          const deltaStr = k.delta ? String(k.delta) : '';
+          const deltaColor = /^-|▼|risk|loss|down/i.test(deltaStr) ? '#b91c1c' : (/^\+|▲|up|gain/i.test(deltaStr) ? '#047857' : '#475569');
+          return `<td style="width:${colW}%;padding:10px;border:1px solid #cbd5e1;border-top:4px solid ${topCol};background-color:#f8fafc;vertical-align:top;">` +
+            `<div style="font-size:8.5pt;font-weight:700;text-transform:uppercase;color:#475569;">${escapeHtml(k.label)}</div>` +
+            `<div style="font-size:15pt;font-weight:700;color:#0f172a;margin:4px 0 2px 0;">${escapeHtml(k.value ?? '')}</div>` +
+            (deltaStr ? `<div style="font-size:8.5pt;font-weight:600;color:${deltaColor};">${escapeHtml(deltaStr)}</div>` : '') +
+            `</td>`;
+        }).join('');
+        parts.push(`<table style="width:100%;border-collapse:collapse;margin-bottom:14px;${font}"><tr>${cells}</tr></table>`);
+      }
+
+      return parts.join('');
+    }
+
+    function buildWordSectionHtml(sec, theme) {
+      const paperBgAccent = theme.headerBg && theme.headerBg !== '#ffffff' ? theme.headerBg : '#0f294a';
+      const paperAccent = theme.bg === '#020617' ? '#0d9488' : (theme.primary || '#1d4ed8');
+      const font = "font-family:'Segoe UI',Calibri,Arial,sans-serif;";
+      const parts = [];
+
+      parts.push(
+        `<h2 style="${font}color:${paperBgAccent};font-size:13pt;font-weight:700;border-bottom:2px solid ${paperAccent};padding-bottom:3px;margin:14px 0 6px 0;">${escapeHtml(sec.heading || 'Section')}</h2>`
+      );
+
+      if (Array.isArray(sec.paragraphs)) {
+        sec.paragraphs.filter(Boolean).forEach(p => {
+          parts.push(`<p style="${font}font-size:10pt;color:#1e293b;line-height:1.45;margin:0 0 6px 0;">${escapeHtml(p)}</p>`);
+        });
+      }
+
+      if (Array.isArray(sec.bullets) && sec.bullets.length > 0) {
+        const lis = sec.bullets.filter(Boolean).map(b => `<li style="margin-bottom:3px;">${escapeHtml(b)}</li>`).join('');
+        parts.push(`<ul style="${font}font-size:10pt;color:#1e293b;margin:2px 0 8px 18px;padding:0;">${lis}</ul>`);
+      }
+
+      if (sec.callout) {
+        parts.push(
+          `<table style="width:100%;border-collapse:collapse;margin:6px 0 10px 0;${font}">` +
+          `<tr><td style="background-color:#f0f9ff;border:1px solid #bae6fd;border-left:4px solid ${paperAccent};padding:8px 12px;font-size:9.5pt;color:#0c4a6e;">` +
+          `<strong>Key Takeaway:</strong> ${escapeHtml(sec.callout)}</td></tr></table>`
+        );
+      }
+
+      if (Array.isArray(sec.tableRows) && sec.tableRows.length > 0) {
+        const header = Array.isArray(sec.tableRows[0]) ? sec.tableRows[0] : [];
+        const bodyRows = sec.tableRows.slice(1);
+        const cols = Math.max(1, header.length, ...bodyRows.map(r => Array.isArray(r) ? r.length : 0));
+        let tbl = `<table style="width:100%;border-collapse:collapse;margin:6px 0 10px 0;font-size:9pt;${font}">`;
+        if (header.length) {
+          tbl += '<tr>' + Array.from({ length: cols }, (_, ci) =>
+            `<th style="background-color:${paperBgAccent};color:#ffffff;padding:6px 8px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">${escapeHtml(header[ci] ?? '')}</th>`
+          ).join('') + '</tr>';
+        }
+        bodyRows.forEach((row, ri) => {
+          const rowBg = ri % 2 === 1 ? '#f8fafc' : '#ffffff';
+          const arr = Array.isArray(row) ? row : [];
+          tbl += '<tr>' + Array.from({ length: cols }, (_, ci) => {
+            const val = String(arr[ci] ?? '');
+            const isNum = /^[-+₹$€£]?[\d,.]+%?$/.test(val.trim());
+            return `<td style="background-color:${rowBg};color:#0f172a;padding:5px 8px;border:1px solid #cbd5e1;text-align:${isNum ? 'right' : 'left'};">${escapeHtml(val)}</td>`;
+          }).join('') + '</tr>';
+        });
+        tbl += '</table>';
+        parts.push(tbl);
+      }
+
+      return parts.join('');
+    }
+
+    function applyPptShapeStyle(shape, opts = {}) {
+      if (!shape) return;
+      try {
+        if (opts.fillColor && shape.fill && typeof shape.fill.setSolidColor === 'function') {
+          shape.fill.setSolidColor(opts.fillColor);
+        }
+      } catch (_) {}
+      try {
+        if (shape.lineFormat) {
+          if (opts.lineColor) shape.lineFormat.color = opts.lineColor;
+          if (opts.lineWeight !== undefined) shape.lineFormat.weight = opts.lineWeight;
+        }
+      } catch (_) {}
+      try {
+        if (shape.textFrame) {
+          shape.textFrame.wordWrap = true;
+          const tr = shape.textFrame.textRange;
+          if (tr && tr.font) {
+            tr.font.name = 'Segoe UI';
+            if (opts.textColor) tr.font.color = opts.textColor;
+            if (opts.fontSize) tr.font.size = opts.fontSize;
+            if (opts.bold !== undefined) tr.font.bold = Boolean(opts.bold);
+            if (opts.italic !== undefined) tr.font.italic = Boolean(opts.italic);
+          }
+          if (tr && tr.paragraphFormat && opts.align) {
+            tr.paragraphFormat.horizontalAlignment = opts.align;
+          }
+        }
+      } catch (_) {}
+    }
+
+    async function placePptPictureCommonApi(base64, box) {
+      if (!window.Office || !window.Office.context || !window.Office.context.document) return false;
+      return await new Promise((resolve) => {
+        window.Office.context.document.setSelectedDataAsync(
+          base64,
+          {
+            coercionType: window.Office.CoercionType.Image,
+            imageLeft: box.left || 100,
+            imageTop: box.top || 100,
+            imageWidth: box.width || 440
+          },
+          (res) => resolve(res.status === window.Office.AsyncResultStatus.Succeeded)
+        );
+      });
+    }
+
+    function addPptPictureOrQueue(slide, base64, box, pendingPictures) {
+      if (slide && slide.shapes && typeof slide.shapes.addPicture === 'function') {
+        slide.shapes.addPicture(base64, {
+          left: box.left,
+          top: box.top,
+          width: box.width,
+          height: box.height
+        });
+        return 'native_addPicture';
+      }
+      if (Array.isArray(pendingPictures)) {
+        pendingPictures.push({ base64, ...box });
+      }
+      return 'common_api_fallback';
+    }
+
+    function drawPptSlideChrome(slide, { title, subtitle, calloutText, isHero = false }, theme) {
+      const G = window.PowerPoint && window.PowerPoint.GeometricShapeType;
+      const bgFill = isHero
+        ? (theme.headerBg === '#ffffff' ? '#0f172a' : theme.headerBg)
+        : theme.bg;
+      if (G && typeof slide.shapes.addGeometricShape === 'function') {
+        const bgRect = slide.shapes.addGeometricShape(G.rectangle, { left: 0, top: 0, width: 960, height: 540 });
+        applyPptShapeStyle(bgRect, { fillColor: bgFill, lineColor: bgFill, lineWeight: 0 });
+      }
+
+      if (!isHero) {
+        if (G && typeof slide.shapes.addGeometricShape === 'function') {
+          const hdr = slide.shapes.addGeometricShape(G.rectangle, { left: 0, top: 0, width: 960, height: 84 });
+          applyPptShapeStyle(hdr, { fillColor: theme.headerBg, lineColor: theme.headerBg, lineWeight: 0 });
+          const bar = slide.shapes.addGeometricShape(G.rectangle, { left: 0, top: 82, width: 960, height: 3 });
+          applyPptShapeStyle(bar, { fillColor: theme.primary, lineColor: theme.primary, lineWeight: 0 });
+        }
+        const titleColor = theme.headerBg === '#ffffff' ? theme.text : theme.headerText;
+        const subColor = theme.headerBg === '#ffffff' ? theme.muted : '#cbd5e1';
+        if (typeof slide.shapes.addTextBox === 'function') {
+          const tBox = slide.shapes.addTextBox(String(title || ''), {
+            left: 38,
+            top: subtitle ? 12 : 22,
+            width: 884,
+            height: 40
+          });
+          applyPptShapeStyle(tBox, { textColor: titleColor, fontSize: 22, bold: true });
+          if (subtitle) {
+            const sBox = slide.shapes.addTextBox(String(subtitle), {
+              left: 38,
+              top: 50,
+              width: 884,
+              height: 28
+            });
+            applyPptShapeStyle(sBox, { textColor: subColor, fontSize: 11.5 });
+          }
+        }
+      }
+
+      if (calloutText && typeof slide.shapes.addGeometricShape === 'function' && G) {
+        const callShape = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, {
+          left: 38,
+          top: 488,
+          width: 884,
+          height: 36
+        });
+        applyPptShapeStyle(callShape, {
+          fillColor: theme.cardBg,
+          lineColor: theme.primary,
+          lineWeight: 1.5,
+          textColor: theme.text,
+          fontSize: 10.5,
+          bold: false
+        });
+        try {
+          callShape.textFrame.textRange.text = `TAKEAWAY: ${String(calloutText)}`;
+        } catch (_) {}
+      }
+    }
+
+    function formatSmartArtCardText(item, maxPoints = 3) {
+      const lines = [];
+      if (item.badge) lines.push(`[${String(item.badge).toUpperCase()}]`);
+      lines.push(String(item.title || 'Step'));
+      if (item.subtitle) lines.push(String(item.subtitle));
+      if (Array.isArray(item.points)) {
+        item.points.slice(0, maxPoints).forEach(pt => lines.push(`• ${pt}`));
+      }
+      return lines.join('\n');
+    }
+
+    function drawNativePptSmartArt(slide, spec, box, theme) {
+      const G = window.PowerPoint && window.PowerPoint.GeometricShapeType;
+      if (!slide || !slide.shapes || typeof slide.shapes.addGeometricShape !== 'function' || !G) {
+        return false;
+      }
+      const layout = String(spec.layout || 'process').toLowerCase();
+      if (layout === 'cycle') return false; // Cycle curved vectors look better via Canvas PNG engine
+
+      const items = (Array.isArray(spec.items) ? spec.items : []).slice(0, 6);
+      if (items.length === 0) return false;
+
+      const bx = Number(box.left) || 40;
+      const by = Number(box.top) || 104;
+      const bw = Number(box.width) || 880;
+      const bh = Number(box.height) || 375;
+      const n = items.length;
+      const compact = bw < 520;
+      const bodyFont = compact ? 9.5 : 11;
+      const maxPts = compact ? 2 : 3;
+
+      if (layout === 'pillars') {
+        const gap = compact ? 8 : 14;
+        const w = (bw - gap * (n - 1)) / n;
+        const hdrH = compact ? 36 : 46;
+        items.forEach((it, idx) => {
+          const x = bx + idx * (w + gap);
+          const col = theme.palette[idx % theme.palette.length] || theme.primary;
+          const card = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, {
+            left: x, top: by, width: w, height: bh
+          });
+          applyPptShapeStyle(card, {
+            fillColor: theme.cardBg, lineColor: theme.border, lineWeight: 1,
+            textColor: theme.text, fontSize: bodyFont
+          });
+          const cap = slide.shapes.addGeometricShape(G.rectangle, {
+            left: x, top: by, width: w, height: hdrH
+          });
+          applyPptShapeStyle(cap, {
+            fillColor: col, lineColor: col, lineWeight: 0,
+            textColor: '#ffffff', fontSize: compact ? 10 : 12, bold: true
+          });
+          try { cap.textFrame.textRange.text = String(it.title || `Pillar ${idx + 1}`); } catch (_) {}
+          if (typeof slide.shapes.addTextBox === 'function') {
+            const bodyText = [it.badge ? `[${it.badge}]` : '', it.subtitle || '', ...(Array.isArray(it.points) ? it.points.slice(0, maxPts).map(p => `• ${p}`) : [])]
+              .filter(Boolean).join('\n');
+            if (bodyText) {
+              const tb = slide.shapes.addTextBox(bodyText, {
+                left: x + 6, top: by + hdrH + 8, width: Math.max(40, w - 12), height: Math.max(40, bh - hdrH - 14)
+              });
+              applyPptShapeStyle(tb, { textColor: theme.text, fontSize: bodyFont });
+            }
+          }
+        });
+        return true;
+      }
+
+      if (layout === 'timeline') {
+        const axisY = by + bh * 0.48;
+        const axisBar = slide.shapes.addGeometricShape(G.rectangle, {
+          left: bx + 12, top: axisY - 2, width: Math.max(60, bw - 24), height: 4
+        });
+        applyPptShapeStyle(axisBar, { fillColor: theme.primary, lineColor: theme.primary, lineWeight: 0 });
+        const slotW = bw / n;
+        const cardW = Math.max(85, slotW - 10);
+        const cardH = Math.max(70, bh * 0.38);
+        items.forEach((it, idx) => {
+          const cx = bx + idx * slotW + slotW / 2;
+          const col = theme.palette[idx % theme.palette.length] || theme.primary;
+          const isTop = idx % 2 === 0;
+          const dot = slide.shapes.addGeometricShape(G.ellipse || G.rectangle, {
+            left: cx - 10, top: axisY - 10, width: 20, height: 20
+          });
+          applyPptShapeStyle(dot, {
+            fillColor: col, lineColor: theme.bg, lineWeight: 2,
+            textColor: '#ffffff', fontSize: 8.5, bold: true
+          });
+          try { dot.textFrame.textRange.text = String(idx + 1); } catch (_) {}
+          const cardTop = isTop ? (axisY - cardH - 16) : (axisY + 18);
+          const card = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, {
+            left: cx - cardW / 2, top: cardTop, width: cardW, height: cardH
+          });
+          applyPptShapeStyle(card, {
+            fillColor: theme.cardBg, lineColor: col, lineWeight: 1.5,
+            textColor: theme.text, fontSize: Math.max(8.5, bodyFont - 0.5)
+          });
+          try { card.textFrame.textRange.text = formatSmartArtCardText(it, 2); } catch (_) {}
+        });
+        return true;
+      }
+
+      if (layout === 'comparison') {
+        const gap = compact ? 18 : 28;
+        const colW = (bw - gap) / 2;
+        const pair = [items[0], items[1] || { title: 'Alternative', points: [] }];
+        pair.forEach((it, idx) => {
+          const x = bx + idx * (colW + gap);
+          const col = theme.palette[idx % theme.palette.length] || theme.primary;
+          const card = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, {
+            left: x, top: by, width: colW, height: bh
+          });
+          applyPptShapeStyle(card, { fillColor: theme.cardBg, lineColor: col, lineWeight: 1.5 });
+          const hdr = slide.shapes.addGeometricShape(G.rectangle, {
+            left: x, top: by, width: colW, height: compact ? 38 : 48
+          });
+          applyPptShapeStyle(hdr, {
+            fillColor: col, lineColor: col, lineWeight: 0,
+            textColor: '#ffffff', fontSize: compact ? 11 : 13, bold: true
+          });
+          try { hdr.textFrame.textRange.text = String(it.title || `Option ${idx + 1}`); } catch (_) {}
+          if (typeof slide.shapes.addTextBox === 'function') {
+            const bodyText = [it.subtitle || '', ...(Array.isArray(it.points) ? it.points.slice(0, 5).map(p => `• ${p}`) : [])]
+              .filter(Boolean).join('\n\n');
+            if (bodyText) {
+              const tb = slide.shapes.addTextBox(bodyText, {
+                left: x + 12, top: by + (compact ? 46 : 58), width: colW - 24, height: bh - 68
+              });
+              applyPptShapeStyle(tb, { textColor: theme.text, fontSize: bodyFont });
+            }
+          }
+        });
+        const vsBadge = slide.shapes.addGeometricShape(G.ellipse || G.rectangle, {
+          left: bx + bw / 2 - 17, top: by + bh / 2 - 17, width: 34, height: 34
+        });
+        applyPptShapeStyle(vsBadge, {
+          fillColor: theme.primary, lineColor: theme.bg, lineWeight: 2,
+          textColor: '#ffffff', fontSize: 10, bold: true
+        });
+        try { vsBadge.textFrame.textRange.text = 'VS'; } catch (_) {}
+        return true;
+      }
+
+      if (layout === 'hub_spoke') {
+        const hubW = compact ? 130 : 175;
+        const hubH = compact ? 72 : 90;
+        const cx = bx + bw / 2;
+        const cy = by + bh / 2;
+        const spokeW = compact ? 125 : 175;
+        const spokeH = compact ? 64 : 84;
+        const rx = Math.max(90, (bw - spokeW) * 0.44);
+        const ry = Math.max(70, (bh - spokeH) * 0.44);
+        items.forEach((it, idx) => {
+          const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / n;
+          const sx = cx + Math.cos(ang) * rx;
+          const sy = cy + Math.sin(ang) * ry;
+          const col = theme.palette[idx % theme.palette.length] || theme.primary;
+          if (typeof slide.shapes.addLine === 'function') {
+            try {
+              const ln = slide.shapes.addLine(cx, cy, sx, sy);
+              if (ln && ln.lineFormat) { ln.lineFormat.color = col; ln.lineFormat.weight = 1.75; }
+            } catch (_) {}
+          }
+          const sp = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, {
+            left: sx - spokeW / 2, top: sy - spokeH / 2, width: spokeW, height: spokeH
+          });
+          applyPptShapeStyle(sp, {
+            fillColor: theme.cardBg, lineColor: col, lineWeight: 1.5,
+            textColor: theme.text, fontSize: Math.max(8.5, bodyFont - 0.5)
+          });
+          try { sp.textFrame.textRange.text = formatSmartArtCardText(it, 2); } catch (_) {}
+        });
+        const hub = slide.shapes.addGeometricShape(G.ellipse || G.roundRectangle, {
+          left: cx - hubW / 2, top: cy - hubH / 2, width: hubW, height: hubH
+        });
+        applyPptShapeStyle(hub, {
+          fillColor: theme.primary, lineColor: theme.bg, lineWeight: 2,
+          textColor: '#ffffff', fontSize: compact ? 10.5 : 12.5, bold: true
+        });
+        try { hub.textFrame.textRange.text = String(spec.centerLabel || spec.title || 'Core'); } catch (_) {}
+        return true;
+      }
+
+      // Default: 'process' horizontal flow with rightArrow connectors
+      const arrowW = compact ? 14 : 20;
+      const gap = compact ? 4 : 8;
+      const stepW = (bw - (n - 1) * (arrowW + gap * 2)) / n;
+      const cardH = Math.min(bh, compact ? 250 : 280);
+      const topOffset = by + Math.max(0, (bh - cardH) / 2);
+      items.forEach((it, idx) => {
+        const x = bx + idx * (stepW + arrowW + gap * 2);
+        const col = theme.palette[idx % theme.palette.length] || theme.primary;
+        const card = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, {
+          left: x, top: topOffset, width: stepW, height: cardH
+        });
+        applyPptShapeStyle(card, {
+          fillColor: theme.cardBg, lineColor: col, lineWeight: 1.75,
+          textColor: theme.text, fontSize: bodyFont
+        });
+        const badgeH = compact ? 30 : 36;
+        const band = slide.shapes.addGeometricShape(G.rectangle, {
+          left: x, top: topOffset, width: stepW, height: badgeH
+        });
+        applyPptShapeStyle(band, {
+          fillColor: col, lineColor: col, lineWeight: 0,
+          textColor: '#ffffff', fontSize: compact ? 9.5 : 11, bold: true
+        });
+        try { band.textFrame.textRange.text = it.badge ? `${it.badge} — ${it.title}` : `Step ${idx + 1}: ${it.title}`; } catch (_) {}
+        if (typeof slide.shapes.addTextBox === 'function') {
+          const details = [it.subtitle || '', ...(Array.isArray(it.points) ? it.points.slice(0, maxPts).map(p => `• ${p}`) : [])]
+            .filter(Boolean).join('\n\n');
+          if (details) {
+            const tb = slide.shapes.addTextBox(details, {
+              left: x + 8, top: topOffset + badgeH + 10, width: Math.max(36, stepW - 16), height: Math.max(36, cardH - badgeH - 18)
+            });
+            applyPptShapeStyle(tb, { textColor: theme.text, fontSize: bodyFont });
+          }
+        }
+        if (idx < n - 1) {
+          const arr = slide.shapes.addGeometricShape(G.rightArrow || G.triangle || G.rectangle, {
+            left: x + stepW + gap, top: topOffset + cardH / 2 - 12, width: arrowW, height: 24
+          });
+          applyPptShapeStyle(arr, { fillColor: col, lineColor: col, lineWeight: 0 });
+        }
+      });
+      return true;
+    }
+
     async function generateGeminiImageBase64(promptText, aspectRatio = '16:9') {
       const apiKey = document.getElementById('apiKeyInput') ? document.getElementById('apiKeyInput').value.trim() : '';
       if (!apiKey) {
@@ -3255,6 +4993,42 @@
       const { name, args = {} } = functionCall;
 
       // ---------- UNIVERSAL CONTEXT-AWARE IMAGE GENERATION & INSERTION ----------
+      if (name === 'excel_insert_smartart_diagram') {
+        try {
+          updateThinkingPhase('Rendering SmartArt diagram...', args.title || args.layout || 'Diagram');
+          const rendered = renderSmartArtDiagramToPngBase64(args);
+          const caption = String(args.title || 'SmartArt Diagram').trim();
+          const placementResult = await insertBase64VisualOnHost({
+            base64: rendered.base64,
+            mimeType: rendered.mimeType,
+            caption,
+            hostOpts: {
+              sheetName: args.sheetName,
+              left: args.left || 32,
+              top: args.top || 32,
+              widthPx: args.widthPx || 620
+            }
+          });
+          appendGeneratedImagePreviewCard({
+            base64: rendered.base64,
+            mimeType: rendered.mimeType,
+            caption,
+            placementNote: placementResult,
+            modelUsed: 'SmartArt Vector Engine',
+            costInr: 0
+          });
+          return {
+            status: 'excel_smartart_inserted',
+            layout: args.layout,
+            title: args.title,
+            placementResult,
+            costInr: 0
+          };
+        } catch (diagErr) {
+          return { status: 'error', message: diagErr.message || 'Excel SmartArt insertion failed.' };
+        }
+      }
+
       if (name === 'generate_and_insert_image') {
         try {
           updateThinkingPhase('Generating image...', String(args.prompt || '').slice(0, 70));
@@ -3263,128 +5037,17 @@
           const mimeType = generated.mimeType;
           const caption = String(args.caption || '').trim();
           const host = appState.officeHost || 'Preview';
-          let placementResult = 'Displayed in chat preview (open inside Word, PowerPoint, Excel, or Outlook to auto-insert)';
-
-          if (host === 'Word' && window.Word && typeof window.Word.run === 'function') {
-            placementResult = await window.Word.run(async (context) => {
-              const body = context.document.body;
-              const widthPts = Number(args.widthPx) || 460;
-              const placement = args.placement || (args.targetParagraphText ? 'AfterParagraph' : 'End');
-              let pic = null;
-              let locationLabel = placement;
-
-              if (placement === 'AfterParagraph' && args.targetParagraphText) {
-                const phrase = String(args.targetParagraphText).trim().slice(0, 120);
-                const results = body.search(phrase, { matchCase: false, ignorePunct: true });
-                results.load('items');
-                await context.sync();
-                if (results.items && results.items.length > 0) {
-                  const targetPara = results.items[0].paragraphs.getFirst();
-                  const imgPara = targetPara.insertParagraph('', window.Word.InsertLocation.after);
-                  pic = imgPara.insertInlinePictureFromBase64(base64, window.Word.InsertLocation.start);
-                  imgPara.alignment = window.Word.Alignment.centered;
-                  if (caption) {
-                    const capPara = imgPara.insertParagraph(caption, window.Word.InsertLocation.after);
-                    capPara.alignment = window.Word.Alignment.centered;
-                    capPara.font.italic = true;
-                    capPara.font.size = 9.5;
-                    capPara.font.color = '#555555';
-                  }
-                  locationLabel = `Inserted after paragraph "${phrase.slice(0, 40)}"`;
-                }
-              }
-
-              if (!pic && placement === 'AtCursor') {
-                const sel = context.document.getSelection();
-                pic = sel.insertInlinePictureFromBase64(base64, window.Word.InsertLocation.after);
-                locationLabel = 'Inserted at cursor in Word';
-              }
-
-              if (!pic) {
-                const loc = placement === 'Start' ? window.Word.InsertLocation.start : window.Word.InsertLocation.end;
-                const imgPara = body.insertParagraph('', loc);
-                pic = imgPara.insertInlinePictureFromBase64(base64, window.Word.InsertLocation.start);
-                imgPara.alignment = window.Word.Alignment.centered;
-                if (caption) {
-                  const capPara = imgPara.insertParagraph(caption, window.Word.InsertLocation.after);
-                  capPara.alignment = window.Word.Alignment.centered;
-                  capPara.font.italic = true;
-                  capPara.font.size = 9.5;
-                  capPara.font.color = '#555555';
-                }
-                locationLabel = placement === 'Start' ? 'Inserted at top of Word document' : 'Inserted into Word document';
-              }
-
-              if (pic) {
-                pic.lockAspectRatio = true;
-                pic.width = widthPts;
-              }
-              await context.sync();
-              return locationLabel;
-            });
-          } else if (host === 'PowerPoint' && window.Office && window.Office.context && window.Office.context.document) {
-            const placement = args.placement || 'ActiveSlide';
-            const widthPts = Number(args.widthPx) || 380;
-            if (placement === 'NewSlide' && window.PowerPoint && typeof window.PowerPoint.run === 'function') {
-              await window.PowerPoint.run(async (context) => {
-                context.presentation.slides.add();
-                await context.sync();
-                if (args.slideTitle) {
-                  const slides = context.presentation.slides;
-                  slides.load('items');
-                  await context.sync();
-                  const newSlide = slides.items[slides.items.length - 1];
-                  if (newSlide && newSlide.shapes && typeof newSlide.shapes.addTextBox === 'function') {
-                    newSlide.shapes.addTextBox(String(args.slideTitle), { left: 48, top: 28, width: 620, height: 56 });
-                    await context.sync();
-                  }
-                }
-              });
+          const placementResult = await insertBase64VisualOnHost({
+            base64,
+            mimeType,
+            caption,
+            hostOpts: {
+              placement: args.placement,
+              targetParagraphText: args.targetParagraphText,
+              widthPx: args.widthPx,
+              slideTitle: args.slideTitle
             }
-            placementResult = await new Promise((resolve) => {
-              window.Office.context.document.setSelectedDataAsync(
-                base64,
-                {
-                  coercionType: window.Office.CoercionType.Image,
-                  imageLeft: placement === 'NewSlide' ? 160 : 340,
-                  imageTop: placement === 'NewSlide' ? 105 : 120,
-                  imageWidth: widthPts
-                },
-                (res) => {
-                  if (res.status === window.Office.AsyncResultStatus.Succeeded) {
-                    resolve(placement === 'NewSlide' ? 'Inserted on new PowerPoint slide' : 'Inserted on active PowerPoint slide');
-                  } else {
-                    resolve(`Generated in chat (PowerPoint insert note: ${res.error?.message || 'select slide first'})`);
-                  }
-                }
-              );
-            });
-          } else if (host === 'Excel' && window.Excel && typeof window.Excel.run === 'function') {
-            placementResult = await window.Excel.run(async (context) => {
-              const sheet = context.workbook.worksheets.getActiveWorksheet();
-              const imgShape = sheet.shapes.addImage(base64);
-              imgShape.lockAspectRatio = true;
-              imgShape.width = Number(args.widthPx) || 420;
-              imgShape.left = 32;
-              imgShape.top = 32;
-              await context.sync();
-              return 'Inserted on active Excel worksheet';
-            });
-          } else if (host === 'Outlook' && window.Office && window.Office.context && window.Office.context.mailbox && window.Office.context.mailbox.item) {
-            const item = window.Office.context.mailbox.item;
-            if (typeof item.body.setSelectedDataAsync === 'function' || typeof item.body.prependAsync === 'function') {
-              const widthPx = Number(args.widthPx) || 460;
-              const imgHtml = `<div style="margin:12px 0;text-align:center;"><img src="data:${mimeType};base64,${base64}" style="max-width:100%;width:${widthPx}px;border-radius:6px;" />${caption ? `<div style="font-size:10pt;color:#555555;font-style:italic;margin-top:4px;">${escapeHtml(caption)}</div>` : ''}</div>`;
-              placementResult = await new Promise((resolve) => {
-                const fn = item.body.setSelectedDataAsync ? item.body.setSelectedDataAsync.bind(item.body) : item.body.prependAsync.bind(item.body);
-                fn(imgHtml, { coercionType: window.Office.CoercionType.Html }, (r) => {
-                  resolve(r.status === window.Office.AsyncResultStatus.Succeeded
-                    ? 'Inserted into active Outlook draft'
-                    : `Generated in chat (Outlook note: ${r.error?.message || 'switch to Compose mode'})`);
-                });
-              });
-            }
-          }
+          });
 
           appendGeneratedImagePreviewCard({
             base64,
@@ -3413,6 +5076,218 @@
         if (!window.Word || typeof window.Word.run !== 'function') {
           return { status: 'error', message: 'Open this add-in inside Microsoft Word to run Word document actions.' };
         }
+
+        if (name === 'word_insert_chart_image') {
+          try {
+            updateThinkingPhase('Rendering chart...', args.title || 'Data Chart');
+            const rendered = renderChartToPngBase64(args);
+            const caption = String(args.caption || args.title || '').trim();
+            const placementResult = await insertBase64VisualOnHost({
+              base64: rendered.base64,
+              mimeType: rendered.mimeType,
+              caption,
+              hostOpts: {
+                placement: args.placement || (args.targetParagraphText ? 'AfterParagraph' : 'End'),
+                targetParagraphText: args.targetParagraphText,
+                widthPx: Number(args.widthPx) || 460
+              }
+            });
+            appendGeneratedImagePreviewCard({
+              base64: rendered.base64,
+              mimeType: rendered.mimeType,
+              caption,
+              placementNote: placementResult,
+              modelUsed: 'Canvas Chart Engine',
+              costInr: 0
+            });
+            return {
+              status: 'word_chart_inserted',
+              chartType: args.chartType,
+              title: args.title,
+              placementResult,
+              costInr: 0
+            };
+          } catch (chartErr) {
+            return { status: 'error', message: chartErr.message || 'Chart rendering failed.' };
+          }
+        }
+
+        if (name === 'word_insert_smartart_diagram') {
+          try {
+            updateThinkingPhase('Rendering SmartArt diagram...', args.title || args.layout || 'Diagram');
+            const rendered = renderSmartArtDiagramToPngBase64(args);
+            const caption = String(args.caption || args.title || '').trim();
+            const placementResult = await insertBase64VisualOnHost({
+              base64: rendered.base64,
+              mimeType: rendered.mimeType,
+              caption,
+              hostOpts: {
+                placement: args.placement || (args.targetParagraphText ? 'AfterParagraph' : 'End'),
+                targetParagraphText: args.targetParagraphText,
+                widthPx: Number(args.widthPx) || 480
+              }
+            });
+            appendGeneratedImagePreviewCard({
+              base64: rendered.base64,
+              mimeType: rendered.mimeType,
+              caption,
+              placementNote: placementResult,
+              modelUsed: 'SmartArt Diagram Engine',
+              costInr: 0
+            });
+            return {
+              status: 'word_smartart_inserted',
+              layout: args.layout,
+              title: args.title,
+              placementResult,
+              costInr: 0
+            };
+          } catch (diagErr) {
+            return { status: 'error', message: diagErr.message || 'SmartArt rendering failed.' };
+          }
+        }
+
+        if (name === 'word_build_executive_report') {
+          const theme = getVisualTheme(args.theme);
+          const sections = Array.isArray(args.sections) ? args.sections : [];
+          const preparedSections = [];
+          const visualNotes = [];
+
+          updateThinkingPhase('Rendering report charts & diagrams...', args.reportTitle || 'Executive Report');
+          for (const sec of sections) {
+            const visuals = [];
+            if (sec && sec.chartSpec && Array.isArray(sec.chartSpec.labels) && Array.isArray(sec.chartSpec.series) && sec.chartSpec.series.length > 0) {
+              const chartPng = renderChartToPngBase64({ ...sec.chartSpec, theme: args.theme });
+              visuals.push({
+                base64: chartPng.base64,
+                mimeType: chartPng.mimeType,
+                caption: sec.chartSpec.title || sec.heading,
+                modelUsed: 'Canvas Chart Engine',
+                costInr: 0,
+                widthPts: 455
+              });
+            }
+            if (sec && sec.diagramSpec && Array.isArray(sec.diagramSpec.items) && sec.diagramSpec.items.length > 0) {
+              const diagPng = renderSmartArtDiagramToPngBase64({ ...sec.diagramSpec, theme: args.theme });
+              visuals.push({
+                base64: diagPng.base64,
+                mimeType: diagPng.mimeType,
+                caption: sec.diagramSpec.title || sec.heading,
+                modelUsed: 'SmartArt Diagram Engine',
+                costInr: 0,
+                widthPts: 475
+              });
+            }
+            if (sec && sec.imagePrompt) {
+              try {
+                updateThinkingPhase('Generating illustration...', String(sec.imagePrompt).slice(0, 60));
+                const aiImg = await generateGeminiImageBase64(sec.imagePrompt, '16:9');
+                visuals.push({
+                  base64: aiImg.base64,
+                  mimeType: aiImg.mimeType,
+                  caption: sec.imageCaption || sec.heading,
+                  modelUsed: aiImg.modelUsed,
+                  costInr: aiImg.costInr,
+                  widthPts: 455
+                });
+              } catch (aiErr) {
+                visualNotes.push(`Skipped AI illustration for "${sec.heading}": ${aiErr.message}`);
+              }
+            }
+            preparedSections.push({
+              html: buildWordSectionHtml(sec || {}, theme),
+              visuals
+            });
+          }
+
+          const headerHtml = buildWordReportHeaderHtml(args, theme);
+          const loc = args.location || 'End';
+
+          const docResult = await window.Word.run(async (context) => {
+            const body = context.document.body;
+            try {
+              const htmlRes = body.getHtml();
+              await context.sync();
+              if (htmlRes && typeof htmlRes.value === 'string' && htmlRes.value.length <= 500000) {
+                appState.undoStack.push({ host: 'Word', bodyHtml: htmlRes.value });
+              }
+            } catch (_) {}
+
+            let sentinel = null;
+            if (loc === 'ReplaceBody') {
+              body.clear();
+            } else if (loc === 'Start') {
+              sentinel = body.insertParagraph('', window.Word.InsertLocation.start);
+            }
+
+            const insertHtmlBlock = (markup) => {
+              if (sentinel) {
+                sentinel.insertHtml(markup, window.Word.InsertLocation.before);
+              } else {
+                body.insertHtml(markup, window.Word.InsertLocation.end);
+              }
+            };
+
+            const insertVisualBlock = (vis) => {
+              const imgPara = sentinel
+                ? sentinel.insertParagraph('', window.Word.InsertLocation.before)
+                : body.insertParagraph('', window.Word.InsertLocation.end);
+              const pic = imgPara.insertInlinePictureFromBase64(vis.base64, window.Word.InsertLocation.start);
+              imgPara.alignment = window.Word.Alignment.centered;
+              if (pic) {
+                pic.lockAspectRatio = true;
+                pic.width = vis.widthPts || 460;
+              }
+              if (vis.caption) {
+                const capPara = imgPara.insertParagraph(vis.caption, window.Word.InsertLocation.after);
+                capPara.alignment = window.Word.Alignment.centered;
+                capPara.font.italic = true;
+                capPara.font.size = 9;
+                capPara.font.color = '#475569';
+              }
+            };
+
+            insertHtmlBlock(headerHtml);
+            for (const item of preparedSections) {
+              insertHtmlBlock(item.html);
+              for (const vis of item.visuals) {
+                insertVisualBlock(vis);
+              }
+            }
+            if (sentinel) {
+              sentinel.delete();
+            }
+
+            await context.sync();
+            return {
+              sectionsWritten: preparedSections.length,
+              visualsInserted: preparedSections.reduce((acc, s) => acc + s.visuals.length, 0)
+            };
+          });
+
+          for (const item of preparedSections) {
+            for (const vis of item.visuals) {
+              appendGeneratedImagePreviewCard({
+                base64: vis.base64,
+                mimeType: vis.mimeType,
+                caption: vis.caption,
+                placementNote: `Embedded in Word report "${args.reportTitle || 'Report'}"`,
+                modelUsed: vis.modelUsed,
+                costInr: vis.costInr
+              });
+            }
+          }
+
+          return {
+            status: 'word_executive_report_built',
+            reportTitle: args.reportTitle,
+            location: loc,
+            sectionsWritten: docResult.sectionsWritten,
+            visualsInserted: docResult.visualsInserted,
+            notes: visualNotes.length ? visualNotes : undefined
+          };
+        }
+
         return await window.Word.run(async (context) => {
           const body = context.document.body;
           const sel = context.document.getSelection();
@@ -3649,6 +5524,370 @@
             });
           }
           return { status: 'error', message: 'Open this add-in inside Microsoft PowerPoint to add slides.' };
+        }
+
+        if (name === 'ppt_insert_chart_image') {
+          try {
+            updateThinkingPhase('Rendering PowerPoint chart...', args.title || 'Slide Chart');
+            const rendered = renderChartToPngBase64(args);
+            const caption = String(args.title || '').trim();
+            const placementResult = await insertBase64VisualOnHost({
+              base64: rendered.base64,
+              mimeType: rendered.mimeType,
+              caption,
+              hostOpts: {
+                placement: args.newSlide ? 'NewSlide' : 'ActiveSlide',
+                slideNumber: args.slideNumber,
+                slideTitle: args.slideTitle || args.title,
+                left: Number(args.left) || 80,
+                top: Number(args.top) || 100,
+                widthPx: Number(args.widthPx) || 800
+              }
+            });
+            appendGeneratedImagePreviewCard({
+              base64: rendered.base64,
+              mimeType: rendered.mimeType,
+              caption,
+              placementNote: placementResult,
+              modelUsed: 'Canvas Chart Engine',
+              costInr: 0
+            });
+            return {
+              status: 'ppt_chart_inserted',
+              chartType: args.chartType,
+              title: args.title,
+              placementResult,
+              costInr: 0
+            };
+          } catch (chartErr) {
+            return { status: 'error', message: chartErr.message || 'PowerPoint chart rendering failed.' };
+          }
+        }
+
+        if (name === 'ppt_insert_smartart_diagram') {
+          if (!window.PowerPoint || typeof window.PowerPoint.run !== 'function') {
+            return { status: 'error', message: 'Open this add-in inside Microsoft PowerPoint to insert SmartArt diagrams.' };
+          }
+          const theme = getVisualTheme(args.theme);
+          const previewPng = renderSmartArtDiagramToPngBase64(args);
+          const pendingPictures = [];
+          const pptRes = await window.PowerPoint.run(async (context) => {
+            const slides = context.presentation.slides;
+            const useNew = args.newSlide !== false;
+            if (useNew) {
+              slides.add();
+              await context.sync();
+            }
+            slides.load('items');
+            await context.sync();
+            const targetIdx = useNew
+              ? slides.items.length - 1
+              : Math.min(slides.items.length - 1, Math.max(0, (Number(args.slideNumber) || slides.items.length) - 1));
+            const slide = slides.items[targetIdx];
+            if (!slide) {
+              return { status: 'error', message: 'Could not locate target PowerPoint slide.' };
+            }
+            drawPptSlideChrome(slide, { title: args.title, subtitle: args.subtitle }, theme);
+            const drewNative = drawNativePptSmartArt(slide, args, { left: 40, top: 102, width: 880, height: 396 }, theme);
+            let mode = 'native_vector_shapes';
+            if (!drewNative) {
+              mode = addPptPictureOrQueue(slide, previewPng.base64, { left: 48, top: 96, width: 864, height: 406 }, pendingPictures);
+            }
+            await context.sync();
+            return { status: 'ppt_smartart_inserted', slideNumber: targetIdx + 1, layout: args.layout, mode };
+          });
+          for (const pic of pendingPictures) {
+            await placePptPictureCommonApi(pic.base64, pic);
+          }
+          appendGeneratedImagePreviewCard({
+            base64: previewPng.base64,
+            mimeType: previewPng.mimeType,
+            caption: args.title || 'SmartArt Diagram',
+            placementNote: `Inserted on PowerPoint slide ${pptRes.slideNumber || ''} (${pptRes.mode || 'vector'})`,
+            modelUsed: 'SmartArt Vector Engine',
+            costInr: 0
+          });
+          return pptRes;
+        }
+
+        if (name === 'ppt_create_executive_slide') {
+          if (!window.PowerPoint || typeof window.PowerPoint.run !== 'function') {
+            return { status: 'error', message: 'Open this add-in inside Microsoft PowerPoint to create executive slides.' };
+          }
+          const theme = getVisualTheme(args.theme);
+          const layout = String(args.layout || 'two_column_visual');
+          const visualNotes = [];
+          const pendingPictures = [];
+          let chartAsset = null;
+          let diagramAsset = null;
+          let aiAsset = null;
+
+          if (args.chartSpec && Array.isArray(args.chartSpec.labels) && Array.isArray(args.chartSpec.series) && args.chartSpec.series.length > 0) {
+            updateThinkingPhase('Rendering slide chart...', args.chartSpec.title || args.title);
+            const rendered = renderChartToPngBase64({ ...args.chartSpec, theme: args.theme });
+            chartAsset = {
+              base64: rendered.base64,
+              mimeType: rendered.mimeType,
+              caption: args.chartSpec.title || args.title,
+              modelUsed: 'Canvas Chart Engine',
+              costInr: 0
+            };
+          }
+          if (args.diagramSpec && Array.isArray(args.diagramSpec.items) && args.diagramSpec.items.length > 0) {
+            updateThinkingPhase('Preparing SmartArt diagram...', args.diagramSpec.title || args.title);
+            const rendered = renderSmartArtDiagramToPngBase64({ ...args.diagramSpec, theme: args.theme });
+            diagramAsset = {
+              base64: rendered.base64,
+              mimeType: rendered.mimeType,
+              caption: args.diagramSpec.title || args.title,
+              modelUsed: 'SmartArt Vector Engine',
+              costInr: 0
+            };
+          }
+          if (args.imagePrompt) {
+            try {
+              updateThinkingPhase('Generating slide illustration...', String(args.imagePrompt).slice(0, 60));
+              const ai = await generateGeminiImageBase64(args.imagePrompt, '16:9');
+              aiAsset = {
+                base64: ai.base64,
+                mimeType: ai.mimeType,
+                caption: args.title || 'Slide Visual',
+                modelUsed: ai.modelUsed,
+                costInr: ai.costInr
+              };
+            } catch (aiErr) {
+              visualNotes.push(`Skipped AI slide illustration: ${aiErr.message}`);
+            }
+          }
+
+          const previewCardsToLog = [];
+          const pptRes = await window.PowerPoint.run(async (context) => {
+            const slides = context.presentation.slides;
+            slides.load('items');
+            await context.sync();
+            let slide = null;
+            let slideNum = 0;
+            const reqNum = Number(args.slideNumber);
+            if (Number.isFinite(reqNum) && reqNum >= 1 && reqNum <= slides.items.length) {
+              slide = slides.items[reqNum - 1];
+              slideNum = reqNum;
+            } else {
+              slides.add();
+              await context.sync();
+              slides.load('items');
+              await context.sync();
+              slideNum = slides.items.length;
+              slide = slides.items[slideNum - 1];
+            }
+            if (!slide) {
+              return { status: 'error', message: 'Failed to resolve PowerPoint slide.' };
+            }
+
+            const G = window.PowerPoint && window.PowerPoint.GeometricShapeType;
+            const bullets = Array.isArray(args.bullets) ? args.bullets.filter(Boolean) : [];
+            const kpis = Array.isArray(args.kpis) ? args.kpis.slice(0, 4).filter(k => k && k.label) : [];
+            const bottomLimit = args.calloutText ? 476 : 514;
+            let visualMode = 'shapes_only';
+
+            const renderVisualInBox = (box) => {
+              if (args.diagramSpec && Array.isArray(args.diagramSpec.items) && args.diagramSpec.items.length > 0) {
+                const drewNative = drawNativePptSmartArt(slide, args.diagramSpec, box, theme);
+                if (diagramAsset) previewCardsToLog.push(diagramAsset);
+                if (drewNative) {
+                  visualMode = 'native_smartart';
+                  return;
+                }
+                if (diagramAsset) {
+                  visualMode = addPptPictureOrQueue(slide, diagramAsset.base64, box, pendingPictures);
+                  return;
+                }
+              }
+              if (chartAsset) {
+                visualMode = addPptPictureOrQueue(slide, chartAsset.base64, box, pendingPictures);
+                previewCardsToLog.push(chartAsset);
+                return;
+              }
+              if (aiAsset) {
+                visualMode = addPptPictureOrQueue(slide, aiAsset.base64, box, pendingPictures);
+                previewCardsToLog.push(aiAsset);
+              }
+            };
+
+            if (layout === 'title_hero') {
+              drawPptSlideChrome(slide, { title: args.title, subtitle: args.subtitle, isHero: true }, theme);
+              if (G && typeof slide.shapes.addGeometricShape === 'function') {
+                const stripe = slide.shapes.addGeometricShape(G.rectangle, { left: 0, top: 0, width: 16, height: 540 });
+                applyPptShapeStyle(stripe, { fillColor: theme.primary, lineColor: theme.primary, lineWeight: 0 });
+                const badge = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, { left: 48, top: 72, width: 195, height: 28 });
+                applyPptShapeStyle(badge, {
+                  fillColor: theme.primary, lineColor: theme.primary, lineWeight: 0,
+                  textColor: '#ffffff', fontSize: 10, bold: true
+                });
+                try { badge.textFrame.textRange.text = 'EXECUTIVE BRIEFING'; } catch (_) {}
+              }
+              const hasRightVisual = Boolean(chartAsset || diagramAsset || aiAsset);
+              const textW = hasRightVisual ? 475 : 850;
+              if (typeof slide.shapes.addTextBox === 'function') {
+                const tBox = slide.shapes.addTextBox(String(args.title || ''), { left: 48, top: 118, width: textW, height: 150 });
+                applyPptShapeStyle(tBox, { textColor: '#ffffff', fontSize: hasRightVisual ? 28 : 34, bold: true });
+                if (args.subtitle) {
+                  const sBox = slide.shapes.addTextBox(String(args.subtitle), { left: 48, top: 274, width: textW, height: 86 });
+                  applyPptShapeStyle(sBox, { textColor: '#cbd5e1', fontSize: 15 });
+                }
+                if (args.calloutText) {
+                  const cBox = slide.shapes.addTextBox(String(args.calloutText), { left: 48, top: 454, width: textW, height: 42 });
+                  applyPptShapeStyle(cBox, { textColor: theme.primary, fontSize: 11.5, bold: true });
+                }
+              }
+              if (hasRightVisual) {
+                renderVisualInBox({ left: 548, top: 82, width: 372, height: 372 });
+              } else if (kpis.length > 0 && G && typeof slide.shapes.addGeometricShape === 'function') {
+                const gap = 14;
+                const kw = (864 - gap * (kpis.length - 1)) / kpis.length;
+                kpis.forEach((k, idx) => {
+                  const kx = 48 + idx * (kw + gap);
+                  const col = theme.palette[idx % theme.palette.length] || theme.primary;
+                  const kc = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, { left: kx, top: 378, width: kw, height: 92 });
+                  applyPptShapeStyle(kc, { fillColor: '#1e293b', lineColor: col, lineWeight: 1.5, textColor: '#ffffff', fontSize: 11, bold: true });
+                  try { kc.textFrame.textRange.text = `${k.label}\n${k.value}${k.delta ? `\n${k.delta}` : ''}`; } catch (_) {}
+                });
+              }
+            } else if (layout === 'kpi_cards') {
+              drawPptSlideChrome(slide, { title: args.title, subtitle: args.subtitle, calloutText: args.calloutText }, theme);
+              if (kpis.length > 0 && G && typeof slide.shapes.addGeometricShape === 'function') {
+                const gap = 14;
+                const kw = (884 - gap * (kpis.length - 1)) / kpis.length;
+                kpis.forEach((k, idx) => {
+                  const kx = 38 + idx * (kw + gap);
+                  const col = theme.palette[idx % theme.palette.length] || theme.primary;
+                  const card = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, { left: kx, top: 102, width: kw, height: 132 });
+                  applyPptShapeStyle(card, { fillColor: theme.cardBg, lineColor: theme.border, lineWeight: 1 });
+                  const topBar = slide.shapes.addGeometricShape(G.rectangle, { left: kx, top: 102, width: kw, height: 8 });
+                  applyPptShapeStyle(topBar, { fillColor: col, lineColor: col, lineWeight: 0 });
+                  if (typeof slide.shapes.addTextBox === 'function') {
+                    const lbl = slide.shapes.addTextBox(String(k.label || '').toUpperCase(), { left: kx + 10, top: 116, width: kw - 20, height: 24 });
+                    applyPptShapeStyle(lbl, { textColor: theme.muted, fontSize: 9.5, bold: true });
+                    const val = slide.shapes.addTextBox(String(k.value ?? ''), { left: kx + 10, top: 142, width: kw - 20, height: 48 });
+                    applyPptShapeStyle(val, { textColor: theme.text, fontSize: 23, bold: true });
+                    if (k.delta) {
+                      const dCol = /^-|▼|risk|loss/i.test(String(k.delta)) ? theme.danger : theme.accent;
+                      const dlt = slide.shapes.addTextBox(String(k.delta), { left: kx + 10, top: 196, width: kw - 20, height: 24 });
+                      applyPptShapeStyle(dlt, { textColor: dCol, fontSize: 10.5, bold: true });
+                    }
+                  }
+                });
+              }
+              const lowerTop = kpis.length > 0 ? 252 : 104;
+              const lowerH = Math.max(120, bottomLimit - lowerTop);
+              if (chartAsset || (args.diagramSpec && args.diagramSpec.items) || aiAsset) {
+                renderVisualInBox({ left: 38, top: lowerTop, width: 884, height: lowerH });
+              } else if (bullets.length > 0 && G && typeof slide.shapes.addGeometricShape === 'function') {
+                const panel = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, { left: 38, top: lowerTop, width: 884, height: lowerH });
+                applyPptShapeStyle(panel, { fillColor: theme.cardBg, lineColor: theme.border, lineWeight: 1, textColor: theme.text, fontSize: 13 });
+                try { panel.textFrame.textRange.text = bullets.map(b => `• ${b}`).join('\n\n'); } catch (_) {}
+              }
+            } else if (layout === 'table_with_insights') {
+              drawPptSlideChrome(slide, { title: args.title, subtitle: args.subtitle, calloutText: args.calloutText }, theme);
+              const rawRows = Array.isArray(args.tableRows) ? args.tableRows.filter(r => Array.isArray(r) && r.length > 0) : [];
+              const cols = rawRows.reduce((m, r) => Math.max(m, r.length), 1);
+              const normRows = rawRows.slice(0, 12).map(r => Array.from({ length: cols }, (_, ci) => String(r[ci] ?? '')));
+              const splitSide = normRows.length > 0 && cols <= 4 && bullets.length > 0;
+              const tblBox = splitSide
+                ? { left: 38, top: 104, width: 556, height: Math.min(340, bottomLimit - 108) }
+                : { left: 38, top: 104, width: 884, height: Math.min(265, bottomLimit - 180) };
+              if (normRows.length > 0) {
+                if (typeof slide.shapes.addTable === 'function') {
+                  try {
+                    slide.shapes.addTable(normRows.length, cols, { ...tblBox, values: normRows });
+                    visualMode = 'native_table';
+                  } catch (_) {
+                    if (typeof slide.shapes.addTextBox === 'function') {
+                      const fallbackTbl = slide.shapes.addTextBox(normRows.map(r => r.join('  |  ')).join('\n'), tblBox);
+                      applyPptShapeStyle(fallbackTbl, { textColor: theme.text, fontSize: 10.5 });
+                    }
+                  }
+                } else if (typeof slide.shapes.addTextBox === 'function') {
+                  const fallbackTbl = slide.shapes.addTextBox(normRows.map(r => r.join('  |  ')).join('\n'), tblBox);
+                  applyPptShapeStyle(fallbackTbl, { textColor: theme.text, fontSize: 10.5 });
+                }
+              }
+              if (bullets.length > 0 && G && typeof slide.shapes.addGeometricShape === 'function') {
+                const insBox = splitSide
+                  ? { left: 612, top: 104, width: 310, height: tblBox.height }
+                  : { left: 38, top: tblBox.top + tblBox.height + 14, width: 884, height: Math.max(70, bottomLimit - (tblBox.top + tblBox.height + 14)) };
+                const insCard = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, insBox);
+                applyPptShapeStyle(insCard, { fillColor: theme.cardBg, lineColor: theme.primary, lineWeight: 1.5, textColor: theme.text, fontSize: 11.5 });
+                try { insCard.textFrame.textRange.text = 'KEY INSIGHTS\n\n' + bullets.map(b => `• ${b}`).join('\n\n'); } catch (_) {}
+              }
+            } else if (layout === 'chart_spotlight') {
+              drawPptSlideChrome(slide, { title: args.title, subtitle: args.subtitle, calloutText: args.calloutText }, theme);
+              const hasRail = bullets.length > 0 || kpis.length > 0;
+              const chartBox = hasRail
+                ? { left: 38, top: 104, width: 580, height: bottomLimit - 108 }
+                : { left: 48, top: 104, width: 864, height: bottomLimit - 108 };
+              renderVisualInBox(chartBox);
+              if (hasRail && G && typeof slide.shapes.addGeometricShape === 'function') {
+                const railText = [
+                  ...kpis.map(k => `${k.label}: ${k.value}${k.delta ? ` (${k.delta})` : ''}`),
+                  ...bullets.map(b => `• ${b}`)
+                ].join('\n\n');
+                const rail = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, {
+                  left: 634, top: 104, width: 288, height: bottomLimit - 108
+                });
+                applyPptShapeStyle(rail, { fillColor: theme.cardBg, lineColor: theme.border, lineWeight: 1.25, textColor: theme.text, fontSize: 11.5 });
+                try { rail.textFrame.textRange.text = railText; } catch (_) {}
+              }
+            } else {
+              // Default: 'two_column_visual'
+              drawPptSlideChrome(slide, { title: args.title, subtitle: args.subtitle, calloutText: args.calloutText }, theme);
+              const hasVisual = Boolean(chartAsset || (args.diagramSpec && args.diagramSpec.items) || aiAsset);
+              const leftW = hasVisual ? 426 : 884;
+              if (G && typeof slide.shapes.addGeometricShape === 'function') {
+                const leftCard = slide.shapes.addGeometricShape(G.roundRectangle || G.rectangle, {
+                  left: 38, top: 104, width: leftW, height: bottomLimit - 108
+                });
+                applyPptShapeStyle(leftCard, {
+                  fillColor: theme.cardBg, lineColor: theme.border, lineWeight: 1.25,
+                  textColor: theme.text, fontSize: 12.5
+                });
+                const leftLines = [
+                  ...kpis.map(k => `${k.label}: ${k.value}${k.delta ? ` (${k.delta})` : ''}`),
+                  ...bullets.map(b => `• ${b}`)
+                ];
+                try {
+                  leftCard.textFrame.textRange.text = leftLines.length ? leftLines.join('\n\n') : (args.subtitle || args.title || '');
+                } catch (_) {}
+              }
+              if (hasVisual) {
+                renderVisualInBox({ left: 482, top: 104, width: 440, height: bottomLimit - 108 });
+              }
+            }
+
+            await context.sync();
+            return {
+              status: 'ppt_executive_slide_created',
+              slideNumber: slideNum,
+              layout,
+              theme: args.theme || 'corporate_navy',
+              visualMode,
+              notes: visualNotes.length ? visualNotes : undefined
+            };
+          });
+
+          for (const pic of pendingPictures) {
+            await placePptPictureCommonApi(pic.base64, pic);
+          }
+          for (const card of previewCardsToLog) {
+            appendGeneratedImagePreviewCard({
+              base64: card.base64,
+              mimeType: card.mimeType,
+              caption: card.caption,
+              placementNote: `Inserted on PowerPoint slide ${pptRes.slideNumber || ''}`,
+              modelUsed: card.modelUsed,
+              costInr: card.costInr
+            });
+          }
+          return pptRes;
         }
 
         if (name === 'ppt_insert_text_on_slide') {
@@ -4817,6 +7056,222 @@
             };
           }
 
+          if (name === 'excel_build_visual_dashboard') {
+            const theme = getVisualTheme(args.theme);
+            const targetName = String(args.sheetName || 'Executive_Dashboard').trim().slice(0, 31) || 'Executive_Dashboard';
+            const kpis = Array.isArray(args.kpis) ? args.kpis.slice(0, 4).filter(k => k && k.label) : [];
+            const safeHeaders = Array.isArray(args.headers) && args.headers.length ? args.headers : ['Metric', 'Value'];
+            const rawRows = Array.isArray(args.rows) ? args.rows : [];
+            const cols = Math.max(safeHeaders.length, ...rawRows.map(r => (Array.isArray(r) ? r.length : 0)), 2);
+            const kpiSpan = kpis.length > 0 && cols >= kpis.length * 2 ? 2 : 1;
+            const bannerCols = Math.max(cols, kpis.length * kpiSpan, 4);
+            const lastBannerCol = indexToColLetter(bannerCols - 1);
+            const lastTableCol = indexToColLetter(cols - 1);
+
+            const coerceDashCell = (v) => {
+              if (typeof v === 'number') return Number.isFinite(v) ? v : '';
+              const s = String(v ?? '');
+              if (s.startsWith('=')) return s;
+              const trimmed = s.trim();
+              if (!trimmed || /^0\d+/.test(trimmed)) return s;
+              if (/^[+-]?[\d,]+(\.\d+)?$/.test(trimmed)) {
+                const n = Number(trimmed.replace(/,/g, ''));
+                if (Number.isFinite(n)) return n;
+              }
+              return s;
+            };
+
+            const existingSheet = sheets.getItemOrNullObject(targetName);
+            existingSheet.load('isNullObject,name');
+            await context.sync();
+
+            let dashSheet;
+            if (!existingSheet.isNullObject) {
+              try {
+                const ur = existingSheet.getUsedRangeOrNullObject();
+                ur.load('isNullObject,address,values,formulas');
+                await context.sync();
+                if (!ur.isNullObject && Array.isArray(ur.values) && ur.values.length > 0) {
+                  appState.undoStack.push({
+                    isExcel: true,
+                    sheetName: targetName,
+                    rangeAddress: ur.address.replace(/^.*!/, ''),
+                    previousValues: ur.values,
+                    previousFormulas: ur.formulas
+                  });
+                }
+              } catch (_) {}
+              dashSheet = existingSheet;
+              try { dashSheet.getRange().clear(); } catch (_) {}
+            } else {
+              dashSheet = sheets.add(targetName);
+            }
+            dashSheet.activate();
+            await context.sync();
+
+            const bannerFill = theme.headerBg === '#ffffff' ? '#0f294a' : theme.headerBg;
+            const titleRng = dashSheet.getRange(`A1:${lastBannerCol}1`);
+            try { titleRng.merge(); } catch (_) {}
+            titleRng.values = [[String(args.title || 'Executive Dashboard'), ...Array(bannerCols - 1).fill('')]];
+            titleRng.format.fill.color = bannerFill;
+            titleRng.format.font.color = '#ffffff';
+            titleRng.format.font.bold = true;
+            titleRng.format.font.size = 15;
+            try {
+              titleRng.format.rowHeight = 32;
+              titleRng.format.verticalAlignment = 'Center';
+            } catch (_) {}
+
+            const subRng = dashSheet.getRange(`A2:${lastBannerCol}2`);
+            try { subRng.merge(); } catch (_) {}
+            subRng.values = [[String(args.subtitle || `Generated ${new Date().toLocaleDateString()}`), ...Array(bannerCols - 1).fill('')]];
+            subRng.format.fill.color = '#e2e8f0';
+            subRng.format.font.color = '#334155';
+            subRng.format.font.italic = true;
+            subRng.format.font.size = 10;
+            try { dashSheet.getRange('A3').format.rowHeight = 8; } catch (_) {}
+
+            if (kpis.length > 0) {
+              for (let i = 0; i < kpis.length; i++) {
+                const k = kpis[i];
+                const cStart = indexToColLetter(i * kpiSpan);
+                const cEnd = indexToColLetter((i + 1) * kpiSpan - 1);
+                const cardCol = theme.palette[i % theme.palette.length] || theme.primary;
+                const lblRng = dashSheet.getRange(`${cStart}4:${cEnd}4`);
+                const valRng = dashSheet.getRange(`${cStart}5:${cEnd}5`);
+                const subCardRng = dashSheet.getRange(`${cStart}6:${cEnd}6`);
+                if (kpiSpan > 1) {
+                  try { lblRng.merge(); valRng.merge(); subCardRng.merge(); } catch (_) {}
+                }
+                const fillRow = (txt) => [txt, ...Array(kpiSpan - 1).fill('')];
+                lblRng.values = [fillRow(String(k.label || '').toUpperCase())];
+                lblRng.format.fill.color = cardCol;
+                lblRng.format.font.color = '#ffffff';
+                lblRng.format.font.bold = true;
+                lblRng.format.font.size = 9;
+                try { lblRng.format.horizontalAlignment = 'Center'; } catch (_) {}
+
+                valRng.values = [fillRow(coerceDashCell(k.valueOrFormula))];
+                valRng.format.fill.color = '#f8fafc';
+                valRng.format.font.color = '#0f172a';
+                valRng.format.font.bold = true;
+                valRng.format.font.size = 14;
+                try {
+                  valRng.format.rowHeight = 26;
+                  valRng.format.horizontalAlignment = 'Center';
+                  valRng.format.verticalAlignment = 'Center';
+                } catch (_) {}
+
+                subCardRng.values = [fillRow(String(k.sublabel || ''))];
+                subCardRng.format.fill.color = '#f8fafc';
+                subCardRng.format.font.color = '#475569';
+                subCardRng.format.font.size = 8.5;
+                try { subCardRng.format.horizontalAlignment = 'Center'; } catch (_) {}
+              }
+              try { dashSheet.getRange('A7').format.rowHeight = 10; } catch (_) {}
+            }
+
+            const tableStartRow = kpis.length > 0 ? 8 : 4;
+            const headerRowVals = Array.from({ length: cols }, (_, ci) => String(safeHeaders[ci] ?? ''));
+            const normDataRows = rawRows.map(r => Array.from({ length: cols }, (_, ci) => coerceDashCell(Array.isArray(r) ? r[ci] : '')));
+            const tableEndRow = tableStartRow + normDataRows.length;
+
+            const hdrRng = dashSheet.getRange(`A${tableStartRow}:${lastTableCol}${tableStartRow}`);
+            hdrRng.values = [headerRowVals];
+            hdrRng.format.fill.color = bannerFill;
+            hdrRng.format.font.color = '#ffffff';
+            hdrRng.format.font.bold = true;
+            hdrRng.format.font.size = 10;
+            try { hdrRng.format.rowHeight = 22; } catch (_) {}
+
+            if (normDataRows.length > 0) {
+              const dataRng = dashSheet.getRange(`A${tableStartRow + 1}:${lastTableCol}${tableEndRow}`);
+              dataRng.values = normDataRows;
+              dataRng.format.font.size = 10;
+              dataRng.format.font.color = '#0f172a';
+
+              for (let ri = 0; ri < normDataRows.length; ri++) {
+                const rowNum = tableStartRow + 1 + ri;
+                const rowRng = dashSheet.getRange(`A${rowNum}:${lastTableCol}${rowNum}`);
+                const isTotal = /^(total|grand\s*total|net\s*total|subtotal)/i.test(String(normDataRows[ri][0] || '').trim());
+                rowRng.format.fill.color = isTotal ? '#e2e8f0' : (ri % 2 === 1 ? '#f8fafc' : '#ffffff');
+                if (isTotal) rowRng.format.font.bold = true;
+              }
+
+              if (Array.isArray(args.numberFormats)) {
+                args.numberFormats.slice(0, cols).forEach((fmt, ci) => {
+                  if (!fmt) return;
+                  const cLet = indexToColLetter(ci);
+                  const colRng = dashSheet.getRange(`${cLet}${tableStartRow + 1}:${cLet}${tableEndRow}`);
+                  colRng.numberFormat = normDataRows.map(() => [String(fmt)]);
+                });
+              }
+
+              if (Array.isArray(args.dataBarColIndices) && window.Excel && window.Excel.ConditionalFormatType) {
+                args.dataBarColIndices.forEach((colIdx1) => {
+                  const ci = Number(colIdx1) - 1;
+                  if (ci < 0 || ci >= cols) return;
+                  const cLet = indexToColLetter(ci);
+                  try {
+                    const colRng = dashSheet.getRange(`${cLet}${tableStartRow + 1}:${cLet}${tableEndRow}`);
+                    if (colRng.conditionalFormats) {
+                      const cf = colRng.conditionalFormats.add(window.Excel.ConditionalFormatType.dataBar);
+                      if (cf && cf.dataBar && cf.dataBar.positiveFormat) {
+                        cf.dataBar.positiveFormat.barColor = theme.primary || '#2563eb';
+                      }
+                    }
+                  } catch (_) {}
+                });
+              }
+            }
+
+            try {
+              const fullTable = dashSheet.getRange(`A${tableStartRow}:${lastTableCol}${tableEndRow}`);
+              ['EdgeTop', 'EdgeBottom', 'EdgeLeft', 'EdgeRight', 'InsideHorizontal', 'InsideVertical'].forEach(edge => {
+                const b = fullTable.format.borders.getItem(edge);
+                b.style = 'Continuous';
+                b.color = '#cbd5e1';
+              });
+            } catch (_) {}
+
+            try {
+              dashSheet.getRange(`A1:${lastBannerCol}${tableEndRow}`).format.autofitColumns();
+            } catch (_) {}
+
+            const chartsRequested = Array.isArray(args.charts) ? args.charts.slice(0, 2) : [];
+            let chartsCreated = 0;
+            const chartAnchorCol = indexToColLetter(bannerCols + 1);
+            chartsRequested.forEach((ch, idx) => {
+              if (!ch || normDataRows.length === 0) return;
+              const startCi = Math.max(0, (Number(ch.startColIndex) || 1) - 1);
+              const endCi = Math.min(cols - 1, Math.max(startCi, (Number(ch.endColIndex) || cols) - 1));
+              const cAddr = startCi === 0
+                ? `A${tableStartRow}:${indexToColLetter(endCi)}${tableEndRow}`
+                : `A${tableStartRow}:${lastTableCol}${tableEndRow}`;
+              try {
+                const chartSrc = dashSheet.getRange(cAddr);
+                const chartObj = dashSheet.charts.add(ch.chartType || 'ColumnClustered', chartSrc, 'Auto');
+                if (ch.chartTitle) chartObj.title.text = String(ch.chartTitle);
+                chartObj.width = 430;
+                chartObj.height = 250;
+                const posCell = dashSheet.getRange(`${chartAnchorCol}${4 + idx * 17}`);
+                chartObj.setPosition(posCell);
+                chartsCreated++;
+              } catch (_) {}
+            });
+
+            await context.sync();
+            return {
+              status: 'excel_visual_dashboard_built',
+              sheetName: targetName,
+              theme: args.theme || 'corporate_navy',
+              kpisCount: kpis.length,
+              tableRange: `${targetName}!A${tableStartRow}:${lastTableCol}${tableEndRow}`,
+              rowsWritten: normDataRows.length,
+              chartsCreated
+            };
+          }
+
           if (name === 'execute_custom_officejs') {
             const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
             const customFn = new AsyncFunction('context', 'Excel', args.asyncFunctionBody);
@@ -4966,6 +7421,29 @@
         return {
           status: 'simulated_itc_reconciliation',
           note: 'Connect inside live Microsoft Excel to run local ITC reconciliation on Books vs GSTR-2B rows.'
+        };
+      }
+
+      if (name === 'excel_build_visual_dashboard') {
+        appState.undoStack.push({ isExcel: false, virtualSnapshot: JSON.parse(JSON.stringify(virtualSheet)) });
+        const headers = Array.isArray(args.headers) ? args.headers : ['Metric', 'Value'];
+        const rows = Array.isArray(args.rows) ? args.rows : [];
+        const newVals = [
+          [String(args.title || 'Executive Dashboard')],
+          [String(args.subtitle || '')],
+          headers,
+          ...rows
+        ];
+        const maxC = Math.max(1, ...newVals.map(r => (Array.isArray(r) ? r.length : 1)));
+        virtualSheet.name = String(args.sheetName || 'Executive_Dashboard').slice(0, 31);
+        virtualSheet.values = newVals.map(r => Array.from({ length: maxC }, (_, i) => (Array.isArray(r) ? (r[i] ?? '') : '')));
+        virtualSheet.formulas = virtualSheet.values.map(r => r.map(v => (typeof v === 'string' && v.startsWith('=') ? v : '')));
+        return {
+          status: 'simulated_excel_dashboard',
+          sheetName: virtualSheet.name,
+          kpisCount: Array.isArray(args.kpis) ? args.kpis.length : 0,
+          rowsWritten: rows.length,
+          chartsRequested: Array.isArray(args.charts) ? args.charts.length : 0
         };
       }
 
@@ -5683,7 +8161,87 @@
         .replace(/>/g, '&gt;');
     }
 
-    function appendLogCard({ role, title, bodyHtml, rawText = '', badgeText, badgeColor = 'text-neon-cyan', isCollapsibleTool = false, toolSummary = '', showRetry = false, skipSave = false }) {
+    function renderMarkdownToSafeHtml(rawText) {
+      const text = String(rawText || '');
+      const codeBlocks = [];
+      let work = text.replace(/```([a-z0-9_-]*)\r?\n([\s\S]*?)```/gi, (_, lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push(`<pre class="my-1.5 p-2 rounded-lg bg-obsidian-950 border border-obsidian-700 overflow-x-auto font-mono text-[10px] text-neon-cyan">${escapeHtml(code.trimEnd())}</pre>`);
+        return `\u0000CODEBLOCK_${idx}\u0000`;
+      });
+
+      const formatInline = (line) => {
+        let safe = escapeHtml(line);
+        safe = safe.replace(/`([^`]+)`/g, '<code class="px-1 py-0.5 rounded bg-obsidian-950 border border-obsidian-700 font-mono text-[10px] text-neon-cyan">$1</code>');
+        safe = safe.replace(/\*\*([^*]+)\*\*/g, '<strong class="font-semibold text-white">$1</strong>');
+        return safe;
+      };
+
+      const lines = work.split(/\r?\n/);
+      const out = [];
+      let i = 0;
+      while (i < lines.length) {
+        const ln = lines[i];
+        const cbMatch = ln.trim().match(/^\u0000CODEBLOCK_(\d+)\u0000$/);
+        if (cbMatch) {
+          out.push(codeBlocks[Number(cbMatch[1])] || '');
+          i++;
+          continue;
+        }
+        // Markdown table detection
+        if (ln.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
+          const splitRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+          const headers = splitRow(ln);
+          i += 2;
+          const bodyRows = [];
+          while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+            bodyRows.push(splitRow(lines[i]));
+            i++;
+          }
+          const thHtml = headers.map(h => `<th class="px-2 py-1 text-left font-semibold text-neon-cyan border-b border-obsidian-700 bg-obsidian-950">${formatInline(h)}</th>`).join('');
+          const trHtml = bodyRows.map((row, rIdx) => {
+            const tds = headers.map((_, cIdx) => `<td class="px-2 py-1 border-b border-obsidian-800/80 text-slate-200">${formatInline(row[cIdx] ?? '')}</td>`).join('');
+            return `<tr class="${rIdx % 2 === 1 ? 'bg-obsidian-950/40' : ''}">${tds}</tr>`;
+          }).join('');
+          out.push(`<div class="my-1.5 overflow-x-auto rounded-lg border border-obsidian-700"><table class="w-full border-collapse text-[10px]"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`);
+          continue;
+        }
+        const hMatch = ln.match(/^(#{1,3})\s+(.+)$/);
+        if (hMatch) {
+          const sz = hMatch[1].length === 1 ? 'text-xs font-bold text-neon-cyan mt-1.5' : 'text-[11px] font-semibold text-amber-300 mt-1';
+          out.push(`<div class="${sz}">${formatInline(hMatch[2])}</div>`);
+          i++;
+          continue;
+        }
+        if (/^\s*[-*•]\s+/.test(ln)) {
+          const items = [];
+          while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+            items.push(`<li>${formatInline(lines[i].replace(/^\s*[-*•]\s+/, ''))}</li>`);
+            i++;
+          }
+          out.push(`<ul class="list-disc pl-4 space-y-0.5 text-slate-100">${items.join('')}</ul>`);
+          continue;
+        }
+        if (/^\s*\d+\.\s+/.test(ln)) {
+          const items = [];
+          while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+            items.push(`<li>${formatInline(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
+            i++;
+          }
+          out.push(`<ol class="list-decimal pl-4 space-y-0.5 text-slate-100">${items.join('')}</ol>`);
+          continue;
+        }
+        if (!ln.trim()) {
+          out.push('<div class="h-1"></div>');
+        } else {
+          out.push(`<div>${formatInline(ln)}</div>`);
+        }
+        i++;
+      }
+      return `<div class="space-y-0.5 leading-relaxed">${out.join('')}</div>`;
+    }
+
+    function appendLogCard({ role, title, bodyHtml, rawText = '', badgeText, badgeColor = 'text-neon-cyan', isCollapsibleTool = false, toolSummary = '', showRetry = false, skipSave = false, isRichHtml = false }) {
       const starter = document.getElementById('welcomeStarterCard');
       if (starter) starter.classList.add('hidden');
 
@@ -5724,7 +8282,7 @@
               <button type="button" class="copy-msg-btn font-mono text-[10px] px-1.5 py-0.5 rounded bg-obsidian-950 hover:bg-obsidian-800 text-slate-300 border border-obsidian-700 transition" title="Copy message text">📋</button>
             </div>
           </div>
-          <div class="text-slate-100 whitespace-pre-wrap break-words selectable-text">${bodyHtml}</div>
+          <div class="text-slate-100 ${isRichHtml ? 'whitespace-normal' : 'whitespace-pre-wrap'} break-words selectable-text">${bodyHtml}</div>
         `;
 
         const copyBtn = wrapper.querySelector('.copy-msg-btn');
@@ -5749,7 +8307,7 @@
       chatLog.appendChild(wrapper);
       chatLog.scrollTop = chatLog.scrollHeight;
 
-      appState.renderedCards.push({ role, title, bodyHtml, rawText: plainCopyText, badgeText, badgeColor, isCollapsibleTool, toolSummary });
+      appState.renderedCards.push({ role, title, bodyHtml, rawText: plainCopyText, badgeText, badgeColor, isCollapsibleTool, toolSummary, isRichHtml });
       if (!skipSave) {
         saveCurrentSessionToHistory();
       }
@@ -6259,14 +8817,22 @@
       'manage_worksheet',
       'format_excel_range',
       'highlight_audit_cells',
+      'excel_build_visual_dashboard',
+      'excel_insert_smartart_diagram',
       'execute_custom_officejs',
       'word_insert_formatted_html',
+      'word_build_executive_report',
+      'word_insert_chart_image',
+      'word_insert_smartart_diagram',
       'word_insert_or_replace_text',
       'word_find_and_replace',
       'word_insert_table',
       'word_add_comment',
       'execute_custom_wordjs',
       'ppt_add_slide',
+      'ppt_create_executive_slide',
+      'ppt_insert_smartart_diagram',
+      'ppt_insert_chart_image',
       'ppt_update_slide',
       'ppt_insert_text_on_slide',
       'outlook_patch_draft_text',
@@ -6354,6 +8920,31 @@
       if (fc.name === 'generate_and_insert_image') {
         const loc = a.targetParagraphText ? ` after "${String(a.targetParagraphText).slice(0, 36)}"` : (a.placement ? ` (${a.placement})` : '');
         return `Generate image ("${String(a.prompt || '').slice(0, 65)}...") and insert${loc}.`;
+      }
+      if (fc.name === 'excel_build_visual_dashboard') {
+        return `Build executive visual dashboard sheet "${a.sheetName || 'Executive_Dashboard'}" ("${a.title || 'Dashboard'}").`;
+      }
+      if (fc.name === 'excel_insert_smartart_diagram') {
+        return `Insert ${a.layout || 'process'} SmartArt diagram ("${a.title || 'Diagram'}")${sheet}.`;
+      }
+      if (fc.name === 'word_build_executive_report') {
+        const secCount = Array.isArray(a.sections) ? a.sections.length : 0;
+        return `Build ${secCount}-section executive Word report ("${a.reportTitle || 'Report'}") (${a.location || 'End'}).`;
+      }
+      if (fc.name === 'word_insert_chart_image') {
+        return `Render ${a.chartType || 'column'} chart ("${a.title || 'Chart'}") and insert into Word.`;
+      }
+      if (fc.name === 'word_insert_smartart_diagram') {
+        return `Render ${a.layout || 'process'} SmartArt diagram ("${a.title || 'Diagram'}") and insert into Word.`;
+      }
+      if (fc.name === 'ppt_create_executive_slide') {
+        return `Create "${a.layout || 'two_column_visual'}" PowerPoint executive slide ("${a.title || 'Slide'}").`;
+      }
+      if (fc.name === 'ppt_insert_smartart_diagram') {
+        return `Insert native ${a.layout || 'process'} SmartArt diagram ("${a.title || 'Diagram'}") on PowerPoint slide.`;
+      }
+      if (fc.name === 'ppt_insert_chart_image') {
+        return `Render ${a.chartType || 'column'} chart ("${a.title || 'Chart'}") and place on PowerPoint slide.`;
       }
       return `Modify active Office file via ${fc.name}.`;
     }
@@ -6502,7 +9093,7 @@
           return p;
         });
         for (const def of DEFAULT_SLASH_PROMPTS) {
-          if (!existingIds.has(def.id) && !def.hosts?.includes('Excel')) {
+          if (!existingIds.has(def.id) && (!def.hosts?.includes('Excel') || def.id === 'builtin_excel_dashboard')) {
             appState.promptLibrary.push(JSON.parse(JSON.stringify(def)));
             changed = true;
           }
@@ -7176,7 +9767,8 @@
         }
       }
 
-      const MAX_AGENT_TURNS = 12;
+      const isVisualReportGoal = /(report|dashboard|deck|slide|presentation|visual|smartart|smart\s*art|diagram|flowchart|process|timeline|pillars|roadmap|chart|graph|kpi|executive|fascinat)/i.test(userPrompt);
+      const MAX_AGENT_TURNS = isVisualReportGoal ? 15 : 12;
       const activeHostTools = getToolsForCurrentHost(userPrompt);
       let turn = 0;
       let lastTurnHadFinalText = false;
@@ -7279,15 +9871,15 @@
               (appState.officeHost === 'Word'
                 ? 'MICROSOFT WORD OPERATING RULES:\n' +
                   '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to change a specific clause, date, name, amount, or sentence in an existing document, ALWAYS use `word_find_and_replace` in-place. NEVER delete or rewrite the whole document unless explicitly asked.\n' +
-                  '2. WRITE NEW DOCUMENTS CLEANLY: For brand-new resolutions, letters, or reports, use `word_insert_formatted_html` with clean inline CSS (centered bold headings, justified body, crisp spacing).\n' +
-                  '3. PULLING DATA FROM @workbook[sheetname] & ATTACHED FILES: Call `read_external_workbook(workbookName, sheetName)` for Excel data; read any attached PDF/Word/Image/Text files directly from the conversation.\n' +
-                  '4. CONTEXT-AWARE IMAGES: When asked to add an image, illustration, or diagram to a report, FIRST read the surrounding section via `word_read_document`, then call `generate_and_insert_image` with a prompt tailored to that exact paragraph context and `placement="AfterParagraph"` + `targetParagraphText` so it lands right beneath the relevant paragraph.\n' +
-                  '5. HANDLE AMBIGUITY INTERACTIVELY: If key details are ambiguous or missing, call `ask_user_clarification` with clear options.'
+                  '2. GOAL-DRIVEN EXECUTIVE REPORTS: When asked to create a report, proposal, memo, or brief, use `word_build_executive_report` to assemble cover banner, metadata grid, KPI scorecards, structured tables, callouts, exact data charts (`chartSpec` via `column`/`bar`/`line`/`donut`/`pie`/`waterfall`), SmartArt diagrams (`diagramSpec` via `process`/`pillars`/`timeline`/`cycle`/`hub_spoke`/`comparison`), and optional AI editorial illustrations (`imagePrompt`). Always read connected `@workbook[sheet]` or attached files FIRST so every figure is grounded in real data!\n' +
+                  '3. STANDALONE CHARTS, SMARTART & AI IMAGES: Use `word_insert_chart_image` for data-accurate charts (zero AI image cost), `word_insert_smartart_diagram` for diagrams, and reserve `generate_and_insert_image` for conceptual/editorial illustrations (placed via `placement="AfterParagraph"` + `targetParagraphText`).\n' +
+                  '4. HANDLE AMBIGUITY INTERACTIVELY: If key details are ambiguous or missing, call `ask_user_clarification` with clear options.'
                 : appState.officeHost === 'PowerPoint'
                 ? 'MICROSOFT POWERPOINT OPERATING RULES:\n' +
-                  '1. SURGICAL EDITS: Always read slides first with `ppt_read_presentation`, then edit specific shapes on existing slides via `ppt_update_slide`, insert at cursor via `ppt_insert_text_on_slide`, or add new slides via `ppt_add_slide`.\n' +
-                  '2. CONTEXT-AWARE SLIDE IMAGES: When asked to generate or add an image/visual for a slide, FIRST call `ppt_read_presentation` to read that slide\'s exact title and bullets, then call `generate_and_insert_image` with a clean executive visual prompt (`aspectRatio="16:9"` or `"4:3"`) and `placement="ActiveSlide"` (or `"NewSlide"` if creating a new slide).\n' +
-                  '3. Call `ask_user_clarification` when slide structure or content choices are ambiguous.'
+                  '1. SURGICAL EDITS FIRST: Always inspect existing decks with `ppt_read_presentation` before modifying existing slides via `ppt_update_slide` or `ppt_insert_text_on_slide`.\n' +
+                  '2. EXECUTIVE SLIDE & DECK STUDIO: When creating executive slides or multi-slide decks, build 1 cohesive slide per call via `ppt_create_executive_slide` (`title_hero` cover -> `kpi_cards` summary -> `two_column_visual` / `chart_spotlight` / `table_with_insights` -> roadmap/SmartArt slide). Keep text concise so slides never overflow.\n' +
+                  '3. SMARTART, EXACT CHARTS & AI VISUALS: Use `ppt_insert_smartart_diagram` for native editable PowerPoint vector diagrams (`process`, `pillars`, `timeline`, `hub_spoke`, `comparison`, `cycle`), `ppt_insert_chart_image` for exact data charts (zero AI cost), and `generate_and_insert_image` for bespoke conceptual hero imagery (`aspectRatio="16:9"`).\n' +
+                  '4. Call `ask_user_clarification` when slide structure, theme, or content choices are ambiguous.'
                 : appState.officeHost === 'Outlook'
                 ? 'MICROSOFT OUTLOOK OPERATING RULES:\n' +
                   '1. ALWAYS READ FIRST: Call `outlook_read_email` first to inspect `mode` ("Compose" vs "Read") and the existing email/draft text.\n' +
@@ -7298,7 +9890,7 @@
                 : 'EXCEL OPERATING RULES:\n' +
                   '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to fix or change a specific formula, cell, header, or comment, update ONLY those exact target cells using `write_excel_range_or_formula` or `batch_write_excel_ranges`. NEVER delete/recreate the worksheet or rewrite unchanged rows.\n' +
                   '2. @workbook[sheetname] & ATTACHED FILES: For another open/attached workbook call `read_external_workbook(workbookName, sheetName)`; for the current workbook call `read_excel_range(sheetName, rangeAddress)`. Otherwise call `audit_workbook` (includeAllSheetsData: false) once. Any attached PDF/Word/Image/Text files are provided directly in the conversation.\n' +
-                  '3. BATCH READS & WRITES: When reviewing multiple sheets, call `read_multiple_sheets_compact(sheetNames=[...])` in ONE turn, never re-read sheets already in context, and write any new output sheet in 1 call (using `=HYPERLINK("#\x27SheetName\x27!A1","SheetName!A1")` for cell links).\n' +
+                  '3. BATCH READS & EXECUTIVE VISUAL DASHBOARDS: When reviewing multiple sheets, call `read_multiple_sheets_compact(sheetNames=[...])` in ONE turn. When asked for an executive dashboard or visual report in Excel, use `excel_build_visual_dashboard` to generate a styled banner, formula-linked KPI cards, formatted summary table with DataBars, and 1–2 non-overlapping native charts; use `excel_insert_smartart_diagram` for process/pillar/timeline diagrams and `generate_and_insert_image` for bespoke illustrations.\n' +
                   '4. LOCAL ITC & PIVOT TABLES: For GST ITC Books (+) vs GSTR-2B (-), call `reconcile_itc_books_vs_2b` directly. For PivotTable layout, Tabular form, Repeat All Item Labels, or Subtotals, ALWAYS use `create_pivot_table` or `configure_pivot_table` (never guess PivotField properties in custom JS).\n' +
                   '5. COMPACT SCRIPT OUTPUTS & CLEAR CONCLUSION: Never dump giant raw arrays from `execute_custom_officejs`; finish with a concise executive summary in chat.')
           }
@@ -7422,10 +10014,11 @@
             appendLogCard({
               role: 'model',
               title: formatShortModelName(usedModelId),
-              bodyHtml: escapeHtml(fullText),
+              bodyHtml: renderMarkdownToSafeHtml(fullText),
               rawText: fullText,
               badgeText: costBadge,
-              badgeColor: 'text-emerald-400'
+              badgeColor: 'text-emerald-400',
+              isRichHtml: true
             });
           }
 
@@ -7575,10 +10168,11 @@
           appendLogCard({
             role: 'model',
             title: formatShortModelName(usedModelId || lastUsedModelId),
-            bodyHtml: escapeHtml(finalMsg),
+            bodyHtml: renderMarkdownToSafeHtml(finalMsg),
             rawText: finalMsg,
             badgeText: costSnap ? `₹${costSnap.inrCost.toFixed(4)}` : 'Complete',
-            badgeColor: 'text-emerald-400'
+            badgeColor: 'text-emerald-400',
+            isRichHtml: true
           });
           if (turn >= MAX_AGENT_TURNS) {
             appendResumeFromHereCard({
