@@ -208,10 +208,11 @@
       <select
         id="headerThinkingCapSelect"
         aria-label="Thinking token cap"
-        title="Thinking token limit (NIL, Low, Medium, High)"
+        title="Thinking token limit (NIL, Auto, Low, Medium, High)"
         class="h-6 px-1.5 rounded-md bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-700 focus:border-neon-cyan text-[10px] font-medium text-slate-200 outline-none shrink-0 cursor-pointer"
       >
         <option value="0" selected>Cap: NIL</option>
+        <option value="-1">Cap: Auto</option>
         <option value="1024">Cap: Low</option>
         <option value="4096">Cap: Med</option>
         <option value="16384">Cap: High</option>
@@ -605,6 +606,7 @@
           </div>
           <select id="thinkingBudgetSelect" class="bg-obsidian-950 border border-obsidian-600 focus:border-neon-cyan rounded-md px-2 py-1 text-[11px] text-slate-100 outline-none">
             <option value="0" selected>NIL (0)</option>
+            <option value="-1">Auto (By Tier)</option>
             <option value="1024">Low (1,024)</option>
             <option value="4096">Medium (4,096)</option>
             <option value="16384">High (16,384)</option>
@@ -1268,8 +1270,21 @@
       }
     }
 
-    // Sliding-window pruner: runs BETWEEN every multi-turn step (keepLastToolTurns=1) and after completion (keepLastToolTurns=0)
-    // so bulky JSON payloads are NEVER re-billed across 10+ sequential API turns!
+    // Sliding-window pruner: runs mid-loop when tool payloads exceed budget (keepLastToolTurns=2)
+    // and after completion (keepLastToolTurns=0) so bulky JSON payloads & old thoughts never snowball!
+    function estimateConversationToolChars() {
+      let total = 0;
+      for (const turn of appState.conversationHistory) {
+        if (!Array.isArray(turn.parts)) continue;
+        for (const p of turn.parts) {
+          if (p.functionResponse) {
+            try { total += JSON.stringify(p.functionResponse).length; } catch (_) {}
+          }
+        }
+      }
+      return total;
+    }
+
     function pruneHeavyToolDumpsInHistory(keepLastToolTurns = 0) {
       const shouldPrune = document.getElementById('pruneHistoryTokensCheckbox')
         ? document.getElementById('pruneHistoryTokensCheckbox').checked
@@ -1286,7 +1301,7 @@
       const cutoffCount = Math.max(0, toolTurnIndices.length - keepLastToolTurns);
       const indicesToPrune = new Set(toolTurnIndices.slice(0, cutoffCount));
 
-      // Also prune binary inlineData (PDF/image) from completed earlier user turns so follow-up turns never re-bill binary files
+      // After a prompt completes, strip binary inlineData and verbose internal thought text parts
       if (keepLastToolTurns === 0) {
         for (let i = 0; i < appState.conversationHistory.length; i++) {
           const turn = appState.conversationHistory[i];
@@ -1298,6 +1313,11 @@
               }
               return p;
             });
+          } else if (turn.role === 'model' && Array.isArray(turn.parts)) {
+            const nonThoughtParts = turn.parts.filter(p => !p.thought);
+            if (nonThoughtParts.length > 0) {
+              turn.parts = nonThoughtParts;
+            }
           }
         }
       }
@@ -1308,7 +1328,7 @@
           if (p.functionResponse && p.functionResponse.response && p.functionResponse.response.result) {
             const res = p.functionResponse.response.result;
             const serialized = JSON.stringify(res);
-            const threshold = keepLastToolTurns > 0 ? 6000 : 800;
+            const threshold = keepLastToolTurns > 0 ? 1200 : 600;
             if (serialized.length > threshold) {
               p.functionResponse.response.result = {
                 status: res.status || 'completed_and_pruned_to_save_tokens',
@@ -2223,13 +2243,13 @@
           },
           {
             name: 'create_pivot_table',
-            description: 'Creates a native interactive Excel PivotTable object from a source range and configures its Row fields, Column fields, Filter fields, and Data (Value) fields.',
+            description: 'Creates a native interactive Excel PivotTable object from a source range, configures its Row/Column/Filter/Value fields, and optionally sets Tabular/Outline layout, Repeat All Item Labels, Subtotals, and Grand Totals.',
             parameters: {
               type: 'OBJECT',
               properties: {
                 pivotTableName: {
                   type: 'STRING',
-                  description: 'Unique name for the new PivotTable (e.g., "Sales_Pivot" or "Audit_Summary_Pivot").'
+                  description: 'Unique name for the new PivotTable (e.g., "HSN_Summary_Pivot" or "Audit_Summary_Pivot").'
                 },
                 sourceRangeAddress: {
                   type: 'STRING',
@@ -2245,26 +2265,87 @@
                 },
                 rowFields: {
                   type: 'ARRAY',
-                  description: 'Exact column header names from the source range to add as Row Hierarchies (e.g., ["Region", "Customer Type"]).',
+                  description: 'Exact column header names from the source range to add as Row Hierarchies (e.g., ["HSN", "Description", "UQC"]).',
                   items: { type: 'STRING' }
                 },
                 columnFields: {
                   type: 'ARRAY',
-                  description: 'Optional exact column header names from the source range to add as Column Hierarchies (e.g., ["Product Category"]).',
+                  description: 'Optional exact column header names from the source range to add as Column Hierarchies.',
                   items: { type: 'STRING' }
                 },
                 valueFields: {
                   type: 'ARRAY',
-                  description: 'Exact column header names from the source range to aggregate in Values / Data Hierarchies (e.g., ["Revenue", "Invoice Value", "Actual (INR)"]).',
+                  description: 'Exact column header names from the source range to aggregate in Values / Data Hierarchies (e.g., ["Taxable Value", "IGST", "CGST", "SGST"]).',
                   items: { type: 'STRING' }
                 },
                 filterFields: {
                   type: 'ARRAY',
                   description: 'Optional exact column header names to add as Report Filter Hierarchies.',
                   items: { type: 'STRING' }
+                },
+                layoutType: {
+                  type: 'STRING',
+                  description: 'Optional PivotTable layout: "Tabular" (recommended for HSN/multi-column reports), "Outline", or "Compact". Automatically uses "Tabular" when repeatAllItemLabels=true.'
+                },
+                repeatAllItemLabels: {
+                  type: 'BOOLEAN',
+                  description: 'Set true to enable Repeat All Item Labels on all PivotTable fields (requires ExcelApi 1.13+; automatically applies Tabular layout if Compact).'
+                },
+                subtotalLocation: {
+                  type: 'STRING',
+                  description: 'Optional subtotal display: "Off", "AtBottom", or "AtTop".'
+                },
+                showRowGrandTotals: {
+                  type: 'BOOLEAN',
+                  description: 'Optional toggle for row grand totals.'
+                },
+                showColumnGrandTotals: {
+                  type: 'BOOLEAN',
+                  description: 'Optional toggle for column grand totals.'
                 }
               },
               required: ['pivotTableName', 'sourceRangeAddress', 'destinationCellAddress', 'rowFields', 'valueFields']
+            }
+          },
+          {
+            name: 'configure_pivot_table',
+            description: 'Configures an existing Excel PivotTable layout: switches to Tabular/Outline/Compact form, enables or disables Repeat All Item Labels (repeatAllItemLabels), toggles Subtotals (Off/AtTop/AtBottom) and Grand Totals, or refreshes the PivotTable.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                pivotTableName: {
+                  type: 'STRING',
+                  description: 'Optional PivotTable name. If omitted, automatically targets the PivotTable on the specified or active worksheet.'
+                },
+                sheetName: {
+                  type: 'STRING',
+                  description: 'Optional worksheet name containing the PivotTable (defaults to active worksheet).'
+                },
+                layoutType: {
+                  type: 'STRING',
+                  description: 'Layout form: "Tabular", "Outline", or "Compact".'
+                },
+                repeatAllItemLabels: {
+                  type: 'BOOLEAN',
+                  description: 'Set true to turn on Repeat All Item Labels (uses Excel.PivotLayout.repeatAllItemLabels(true) and ensures Tabular/Outline layout).'
+                },
+                subtotalLocation: {
+                  type: 'STRING',
+                  description: 'Subtotal setting: "Off", "AtBottom", or "AtTop".'
+                },
+                showRowGrandTotals: {
+                  type: 'BOOLEAN',
+                  description: 'Whether to show row grand totals.'
+                },
+                showColumnGrandTotals: {
+                  type: 'BOOLEAN',
+                  description: 'Whether to show column grand totals.'
+                },
+                refreshData: {
+                  type: 'BOOLEAN',
+                  description: 'Set true to refresh PivotTable data.'
+                }
+              }
             }
           },
           {
@@ -2416,7 +2497,7 @@
           },
           {
             name: 'execute_custom_officejs',
-            description: 'Executes custom JavaScript code inside Excel.run(async (context) => { ... }) for any advanced Excel feature. STRICT TOKEN RULE: NEVER return full row arrays! Perform all loops, matching, aggregation, and sheet writes inside JavaScript and return ONLY compact counts/summaries (<= 15 sample items).',
+            description: 'Executes custom JavaScript code inside Excel.run(async (context) => { ... }) for any advanced Excel feature. STRICT TOKEN RULE: NEVER return full row arrays! Perform all loops, matching, aggregation, and sheet writes inside JavaScript and return ONLY compact counts/summaries (<= 15 sample items). PIVOT NOTE: Use create_pivot_table/configure_pivot_table for PivotTables; in Office.js, repeatAllItemLabels is a method pivotTable.layout.repeatAllItemLabels(true) (ExcelApi 1.13+) paired with pivotTable.layout.layoutType = "Tabular" — NOT a property on PivotField.',
             parameters: {
               type: 'OBJECT',
               properties: {
@@ -2725,9 +2806,9 @@
       const allExcelDecls = (EXCEL_AGENT_TOOLS[0] && EXCEL_AGENT_TOOLS[0].functionDeclarations) || [];
       const p = String(userPrompt || '').toLowerCase();
       const needsMarket = /(stock|share|nifty|sensex|nse|bse|equity|ticker|nasdaq|nyse|s&p|dow|nav|mutual\s*fund|etf|forex|fx|currency|exchange\s*rate|convert|usd|eur|gbp|jpy|aed|sgd|aud|cad|chf|cny|inr|dollar|euro|pound|dirham|rbi|fbil|as\s*11|ind\s*as\s*21|closing\s*rate|gold|silver|crude|crypto|btc|market\s*cap|valuation)/i.test(p);
-      const needsWeb = needsMarket || /(web|search|online|gstin|internet|url|http|verify|lookup|news|rate|price|act|section|circular|today|current|latest|live)/i.test(p);
+      const needsWeb = needsMarket || /(web\s*search|google\s*search|search\s*online|browse|internet|website|url|https?:\/\/|gstin|cin\b|hsn\s*code|sac\s*code|lookup\s*online|check\s*online|news|circular|notification)/i.test(p);
       const needsExternal = /@|external|other workbook|attached|gstr|reconcil|cross.?workbook/i.test(p) || Object.keys(appState.externalWorkbooks || {}).length > 0;
-      const needsImage = /(image|picture|photo|visual|illustrat|diagram|infographic|banner|cover|graphic|artwork|draw|icon|slide|report|presentation|deck)/i.test(p)
+      const needsImage = /(image|picture|photo|visual|illustrat|diagram|infographic|banner|graphic|artwork|draw\b|logo)/i.test(p)
         || appState.officeHost === 'Word'
         || appState.officeHost === 'PowerPoint';
 
@@ -2767,7 +2848,10 @@
       if (/reconcil|compare|cross.?sheet|cross.?workbook/i.test(p) || needsExternal) {
         coreExcel.add('reconcile_workbooks_or_sheets');
       }
-      if (/pivot/i.test(p)) coreExcel.add('create_pivot_table');
+      if (/pivot|hsn|repeat|item\s*label|tabular|subtotal|grand\s*total/i.test(p)) {
+        coreExcel.add('create_pivot_table');
+        coreExcel.add('configure_pivot_table');
+      }
       if (/table/i.test(p)) coreExcel.add('create_excel_table');
       if (/chart|graph|plot/i.test(p)) coreExcel.add('create_excel_chart');
       if (/highlight|flag|color|colour/i.test(p)) coreExcel.add('highlight_audit_cells');
@@ -4015,7 +4099,7 @@
           // Native 1-shot multi-sheet compact reader (eliminates 10+ separate scripts & preserves 90% prefix cache!)
           if (name === 'read_multiple_sheets_compact') {
             const reqNames = Array.isArray(args.sheetNames) ? args.sheetNames : [];
-            const maxRows = Math.min(250, Math.max(20, Number(args.maxRowsPerSheet || 120)));
+            const maxRows = Math.min(180, Math.max(20, Number(args.maxRowsPerSheet || 75)));
             const resolvedList = [];
             for (const rn of reqNames.slice(0, 10)) {
               const sObj = await resolveWorksheetInExcel(context, sheets, rn, null);
@@ -4109,7 +4193,7 @@
                 isActive,
                 usedRangeAddress: ur.address,
                 dimensions: `${ur.rowCount}x${ur.columnCount}`,
-                rows: buildCompactSheetRowsRepresentation(ur.values, ur.formulas, isActive ? 90 : 30)
+                rows: buildCompactSheetRowsRepresentation(ur.values, ur.formulas, isActive ? 45 : 20)
               };
             }
 
@@ -4193,36 +4277,107 @@
             targetRange.format.autofitColumns();
             await context.sync();
             const readBack = targetSheet.getRange(parsedAddr.cleanAddress);
-            readBack.load(['address', 'values']);
+            readBack.load(['address', 'values', 'rowCount', 'columnCount']);
             await context.sync();
+            const vals = Array.isArray(readBack.values) ? readBack.values : [];
+            const formulaErrors = [];
+            for (let rr = 0; rr < vals.length && formulaErrors.length < 8; rr++) {
+              for (let cc = 0; cc < (vals[rr] || []).length && formulaErrors.length < 8; cc++) {
+                const sv = String(vals[rr][cc] ?? '');
+                if (/^#(REF!|NAME\?|VALUE!|N\/A|DIV\/0!|SPILL!|NUM!|NULL!)/i.test(sv)) {
+                  formulaErrors.push({ rowOffset: rr + 1, colOffset: cc + 1, error: sv });
+                }
+              }
+            }
             return {
               status: 'written_to_excel',
               sheetName: targetSheet.name,
               address: readBack.address,
-              evaluatedValues: readBack.values
+              dimensions: `${readBack.rowCount || vals.length}x${readBack.columnCount || (vals[0] ? vals[0].length : 0)}`,
+              formulaErrorCount: formulaErrors.length,
+              formulaErrors,
+              previewRows: buildCompactSheetRowsRepresentation(vals, null, 6)
             };
           }
 
+          const applyPivotLayoutOptions = async (pivotTable, opts = {}) => {
+            const layout = pivotTable.layout;
+            const applied = {};
+            const warnings = [];
+
+            let targetLayout = opts.layoutType;
+            if (opts.repeatAllItemLabels === true && (!targetLayout || String(targetLayout).toLowerCase() === 'compact')) {
+              targetLayout = 'Tabular';
+            }
+            if (targetLayout) {
+              const normLayout = /^tabular$/i.test(targetLayout)
+                ? 'Tabular'
+                : /^outline$/i.test(targetLayout)
+                ? 'Outline'
+                : 'Compact';
+              layout.layoutType = normLayout;
+              applied.layoutType = normLayout;
+            }
+            if (opts.subtotalLocation) {
+              const normSub = /^off$/i.test(opts.subtotalLocation)
+                ? 'Off'
+                : /^attop$/i.test(opts.subtotalLocation)
+                ? 'AtTop'
+                : 'AtBottom';
+              layout.subtotalLocation = normSub;
+              applied.subtotalLocation = normSub;
+            }
+            if (typeof opts.showRowGrandTotals === 'boolean') {
+              layout.showRowGrandTotals = opts.showRowGrandTotals;
+              applied.showRowGrandTotals = opts.showRowGrandTotals;
+            }
+            if (typeof opts.showColumnGrandTotals === 'boolean') {
+              layout.showColumnGrandTotals = opts.showColumnGrandTotals;
+              applied.showColumnGrandTotals = opts.showColumnGrandTotals;
+            }
+            await context.sync();
+
+            if (typeof opts.repeatAllItemLabels === 'boolean') {
+              if (typeof layout.repeatAllItemLabels === 'function') {
+                try {
+                  layout.repeatAllItemLabels(opts.repeatAllItemLabels);
+                  await context.sync();
+                  applied.repeatAllItemLabels = opts.repeatAllItemLabels;
+                } catch (repErr) {
+                  warnings.push(`repeatAllItemLabels(${opts.repeatAllItemLabels}) failed: ${repErr.message} (requires ExcelApi 1.13+)`);
+                }
+              } else {
+                warnings.push('repeatAllItemLabels is unavailable in this Excel build (requires ExcelApi 1.13+ / Microsoft 365).');
+              }
+            }
+
+            if (opts.refreshData && typeof pivotTable.refresh === 'function') {
+              pivotTable.refresh();
+              await context.sync();
+              applied.refreshed = true;
+            }
+
+            try {
+              const bodyRange = layout.getRange();
+              bodyRange.format.autofitColumns();
+              await context.sync();
+            } catch (_) {}
+
+            return { applied, warnings };
+          };
+
           if (name === 'create_pivot_table') {
             const sourceResolved = extractSheetAndCleanAddress(args.sheetName, args.sourceRangeAddress || 'A1:F7');
-            let srcSheet = sourceResolved.sheetName
-              ? sheets.getItemOrNullObject(sourceResolved.sheetName)
-              : targetSheet;
-            if (sourceResolved.sheetName) {
-              srcSheet.load('isNullObject');
-              await context.sync();
-              if (srcSheet.isNullObject) srcSheet = targetSheet;
-            }
+            const srcSheet = await resolveWorksheetInExcel(context, sheets, sourceResolved.sheetName, targetSheet);
             const sourceRange = srcSheet.getRange(sourceResolved.cleanAddress);
 
             let destSheet = targetSheet;
             if (args.destinationSheetName) {
-              const maybeSheet = sheets.getItemOrNullObject(args.destinationSheetName);
-              maybeSheet.load('isNullObject');
+              const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+              sheets.load('items/name');
               await context.sync();
-              destSheet = maybeSheet.isNullObject
-                ? sheets.add(args.destinationSheetName)
-                : maybeSheet;
+              const matchedDest = sheets.items.find(s => norm(s.name) === norm(args.destinationSheetName));
+              destSheet = matchedDest || sheets.add(args.destinationSheetName);
             }
 
             const destClean = (args.destinationCellAddress || 'A1').replace(/^.*!/, '');
@@ -4232,21 +4387,34 @@
             const pivotTable = destSheet.pivotTables.add(uniquePivotName, sourceRange, destRange);
             await context.sync();
 
+            pivotTable.hierarchies.load('items/name');
+            await context.sync();
+            const normField = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const resolveHierarchy = (fieldName) => {
+              const exact = pivotTable.hierarchies.items.find(h => h.name === fieldName);
+              if (exact) return exact;
+              const targetNorm = normField(fieldName);
+              return pivotTable.hierarchies.items.find(h => normField(h.name) === targetNorm)
+                || pivotTable.hierarchies.getItem(fieldName);
+            };
+
             for (const rowField of (args.rowFields || [])) {
-              pivotTable.rowHierarchies.add(pivotTable.hierarchies.getItem(rowField));
+              pivotTable.rowHierarchies.add(resolveHierarchy(rowField));
             }
             for (const colField of (args.columnFields || [])) {
-              pivotTable.columnHierarchies.add(pivotTable.hierarchies.getItem(colField));
+              pivotTable.columnHierarchies.add(resolveHierarchy(colField));
             }
             for (const filterField of (args.filterFields || [])) {
-              pivotTable.filterHierarchies.add(pivotTable.hierarchies.getItem(filterField));
+              pivotTable.filterHierarchies.add(resolveHierarchy(filterField));
             }
             for (const valField of (args.valueFields || [])) {
-              pivotTable.dataHierarchies.add(pivotTable.hierarchies.getItem(valField));
+              pivotTable.dataHierarchies.add(resolveHierarchy(valField));
             }
 
             destSheet.activate();
             await context.sync();
+
+            const layoutRes = await applyPivotLayoutOptions(pivotTable, args);
 
             return {
               status: 'pivot_table_created',
@@ -4256,7 +4424,98 @@
               destinationCell: destClean,
               rowFields: args.rowFields || [],
               columnFields: args.columnFields || [],
-              valueFields: args.valueFields || []
+              valueFields: args.valueFields || [],
+              layoutApplied: layoutRes.applied,
+              warnings: layoutRes.warnings.length ? layoutRes.warnings : undefined
+            };
+          }
+
+          if (name === 'configure_pivot_table') {
+            targetSheet.load('name');
+            const pTables = targetSheet.pivotTables;
+            pTables.load('items/name');
+            await context.sync();
+
+            let resolvedSheetName = targetSheet.name;
+            let chosenPivot = null;
+            const matchPivotInList = (items, queryName) => {
+              if (!items || !items.length) return null;
+              if (!queryName) return items[0];
+              const req = String(queryName).trim().toLowerCase();
+              return items.find(pt => pt.name.toLowerCase() === req)
+                || items.find(pt => pt.name.toLowerCase().includes(req))
+                || (items.length === 1 && !args.sheetName ? null : (items.length === 1 ? items[0] : null));
+            };
+
+            chosenPivot = matchPivotInList(pTables.items, args.pivotTableName);
+
+            // If not found on active sheet (and sheetName wasn't locked), search across all workbook sheets
+            if (!chosenPivot && !args.sheetName) {
+              sheets.load('items/name');
+              await context.sync();
+              const sheetPivots = [];
+              for (const s of sheets.items) {
+                const pts = s.pivotTables;
+                pts.load('items/name');
+                sheetPivots.push({ sheet: s, pts });
+              }
+              await context.sync();
+              const allFound = [];
+              for (const entry of sheetPivots) {
+                for (const pt of (entry.pts.items || [])) {
+                  allFound.push({ sheetName: entry.sheet.name, pt });
+                }
+              }
+              if (allFound.length > 0) {
+                if (args.pivotTableName) {
+                  const req = String(args.pivotTableName).trim().toLowerCase();
+                  const hit = allFound.find(x => x.pt.name.toLowerCase() === req)
+                    || allFound.find(x => x.pt.name.toLowerCase().includes(req))
+                    || (allFound.length === 1 ? allFound[0] : null);
+                  if (hit) {
+                    chosenPivot = hit.pt;
+                    resolvedSheetName = hit.sheetName;
+                  }
+                } else {
+                  chosenPivot = allFound[0].pt;
+                  resolvedSheetName = allFound[0].sheetName;
+                }
+              }
+              if (!chosenPivot) {
+                return {
+                  status: 'error',
+                  message: allFound.length === 0
+                    ? 'No PivotTables found in the active workbook.'
+                    : `PivotTable "${args.pivotTableName}" not found. Available PivotTables: ${allFound.map(x => `${x.sheetName}!${x.pt.name}`).join(', ')}`
+                };
+              }
+            }
+
+            if (!chosenPivot) {
+              return {
+                status: 'error',
+                message: (!pTables.items || pTables.items.length === 0)
+                  ? `No PivotTables found on worksheet "${targetSheet.name}".`
+                  : `PivotTable "${args.pivotTableName}" not found on "${targetSheet.name}". Available: ${pTables.items.map(p => p.name).join(', ')}`
+              };
+            }
+
+            const layoutRes = await applyPivotLayoutOptions(chosenPivot, args);
+            if (layoutRes.warnings.length > 0 && Object.keys(layoutRes.applied).length === 0) {
+              return {
+                status: 'error',
+                sheetName: resolvedSheetName,
+                pivotTableName: chosenPivot.name,
+                message: layoutRes.warnings.join('; ')
+              };
+            }
+
+            return {
+              status: 'pivot_table_configured',
+              sheetName: resolvedSheetName,
+              pivotTableName: chosenPivot.name,
+              applied: layoutRes.applied,
+              warnings: layoutRes.warnings.length ? layoutRes.warnings : undefined
             };
           }
 
@@ -4658,7 +4917,19 @@
           destinationCell: args.destinationCellAddress,
           rowFields: args.rowFields || [],
           columnFields: args.columnFields || [],
-          valueFields: args.valueFields || []
+          valueFields: args.valueFields || [],
+          layoutType: args.layoutType || (args.repeatAllItemLabels ? 'Tabular' : 'Compact'),
+          repeatAllItemLabels: Boolean(args.repeatAllItemLabels)
+        };
+      }
+
+      if (name === 'configure_pivot_table') {
+        return {
+          status: 'simulated_pivot_table_configured',
+          pivotTableName: args.pivotTableName || virtualSheet.pivotTables[0] || 'AI_Pivot',
+          layoutType: args.layoutType || (args.repeatAllItemLabels ? 'Tabular' : undefined),
+          repeatAllItemLabels: args.repeatAllItemLabels,
+          subtotalLocation: args.subtotalLocation
         };
       }
 
@@ -4867,6 +5138,7 @@
 
     function getThinkingCapLabel(budgetVal) {
       const n = Number(budgetVal);
+      if (n < 0) return 'Auto (0 / 512 / 2,048 by tier)';
       if (n === 0) return 'NIL (0 tokens)';
       if (n <= 1024) return 'Low (1,024 tokens)';
       if (n <= 4096) return 'Medium (4,096 tokens)';
@@ -4881,7 +5153,11 @@
       if (activeId === 'auto-integrated-gemini') {
         const rt = appState.routerTiers || DEFAULT_ROUTER_TIERS;
         if (fullEl) fullEl.textContent = `Integrated Router: Lite (${formatShortModelName(rt.liteModel)}) • Med (${formatShortModelName(rt.mediumModel)}) • High (${formatShortModelName(rt.highModel)})`;
-        if (capEl) capEl.textContent = 'Thinking Cap: Auto (NIL / Low / Med by tier)';
+        if (capEl) {
+          capEl.textContent = capVal < 0
+            ? 'Thinking Cap: Auto (0 / 512 / 2,048 by tier)'
+            : `Thinking Cap: ${getThinkingCapLabel(capVal)} (hard ceiling)`;
+        }
       } else {
         if (fullEl) fullEl.textContent = activeId;
         if (capEl) capEl.textContent = `Thinking Cap: ${getThinkingCapLabel(capVal)}`;
@@ -4903,7 +5179,7 @@
         return {
           tier: 'High',
           modelId: rt.highModel || DEFAULT_ROUTER_TIERS.highModel,
-          thinkingBudget: 4096,
+          thinkingBudget: 2048,
           imageModel: rt.highImageModel || DEFAULT_ROUTER_TIERS.highImageModel,
           reason: 'Deep analysis / end-to-end compliance'
         };
@@ -4915,7 +5191,7 @@
         return {
           tier: 'High',
           modelId: rt.highModel || DEFAULT_ROUTER_TIERS.highModel,
-          thinkingBudget: 4096,
+          thinkingBudget: 2048,
           imageModel: rt.highImageModel || DEFAULT_ROUTER_TIERS.highImageModel,
           reason: 'Statutory / deep multi-factor reasoning'
         };
@@ -4927,7 +5203,7 @@
         return {
           tier: 'Medium',
           modelId: rt.mediumModel || DEFAULT_ROUTER_TIERS.mediumModel,
-          thinkingBudget: 1024,
+          thinkingBudget: 512,
           imageModel: rt.liteImageModel || DEFAULT_ROUTER_TIERS.liteImageModel,
           reason: docCount > 0 ? 'Attached document / multimodal task' : 'Drafting, visuals, or multi-step workflow'
         };
@@ -5977,6 +6253,7 @@
       'import_external_sheet',
       'reconcile_itc_books_vs_2b',
       'create_pivot_table',
+      'configure_pivot_table',
       'create_excel_table',
       'create_excel_chart',
       'manage_worksheet',
@@ -6017,6 +6294,9 @@
       }
       if (fc.name === 'create_pivot_table') {
         return `Create PivotTable "${a.pivotTableName || 'Summary'}" from ${a.sourceRangeAddress || 'sheet data'}.`;
+      }
+      if (fc.name === 'configure_pivot_table') {
+        return `Configure PivotTable${a.pivotTableName ? ` "${a.pivotTableName}"` : ''}${sheet} (layout/repeat labels/totals).`;
       }
       if (fc.name === 'create_excel_table') {
         return `Convert ${a.rangeAddress || 'range'}${sheet} into a formatted Excel Table.`;
@@ -6704,7 +6984,7 @@
       if (readOnlyDecls.length === 0) return null;
 
       const scoutHistory = [{ role: 'user', parts: JSON.parse(JSON.stringify(userTurnParts)) }];
-      const MAX_SCOUT_STEPS = 6;
+      const MAX_SCOUT_STEPS = 4;
       let scoutInr = 0;
       let scoutReads = 0;
       let digestText = '';
@@ -6760,7 +7040,8 @@
             scoutReads++;
             let res;
             try {
-              res = await executeExcelTool(fc);
+              const rawScoutRes = await executeExcelTool(fc);
+              res = capToolResultSize(fc.name, rawScoutRes, 5500);
             } catch (e) {
               res = { status: 'error', message: e.message };
             }
@@ -6777,7 +7058,7 @@
 
       if (!digestText) return null;
       return {
-        digestText: digestText.slice(0, 28000),
+        digestText: digestText.slice(0, 10000),
         liteModelId,
         scoutInr,
         scoutReads
@@ -6895,11 +7176,15 @@
         }
       }
 
-      const MAX_AGENT_TURNS = 20;
+      const MAX_AGENT_TURNS = 12;
       const activeHostTools = getToolsForCurrentHost(userPrompt);
       let turn = 0;
       let lastTurnHadFinalText = false;
       let lastUsedModelId = modelId;
+      let consecutiveToolFailures = 0;
+      let lastFailedSig = '';
+      let sameFailCount = 0;
+      let forceTextSynthesisNextTurn = false;
       appState.abortController = new AbortController();
 
       // TWO-STAGE COST OPTIMIZER: When Auto (Integrated) picks High tier, let Lite Scout gather & compress
@@ -6962,11 +7247,21 @@
         const isThinkingModel = /argon|carbon|hydrogen|neon|pro|3\.|4\./i.test(targetModelId);
         const headerThinkEl = document.getElementById('headerThinkingCapSelect');
         const thinkSel = document.getElementById('thinkingBudgetSelect');
-        const configuredThinkBudget = routerDecision
-          ? Number(routerDecision.thinkingBudget)
-          : (headerThinkEl
-              ? Number(headerThinkEl.value)
-              : (thinkSel ? Number(thinkSel.value) : Number(appState.pricing.thinkingBudget ?? 0)));
+        const rawUserCap = headerThinkEl
+          ? Number(headerThinkEl.value)
+          : (thinkSel ? Number(thinkSel.value) : Number(appState.pricing.thinkingBudget ?? 0));
+        let configuredThinkBudget;
+        if (rawUserCap < 0) {
+          // Auto cap mode: use router tier recommendation, or 0 for flash-lite / 1024 for manual thinking models
+          configuredThinkBudget = routerDecision
+            ? Number(routerDecision.thinkingBudget)
+            : (/flash-lite/i.test(targetModelId) ? 0 : 1024);
+        } else {
+          // Explicit cap (including Cap: NIL = 0) ALWAYS acts as a strict ceiling!
+          configuredThinkBudget = routerDecision
+            ? Math.min(rawUserCap, Number(routerDecision.thinkingBudget))
+            : rawUserCap;
+        }
         const cfg = { temperature: isThinkingModel ? 0.7 : 0.2 };
         if (isThinkingModel && Number.isFinite(configuredThinkBudget) && configuredThinkBudget >= 0) {
           cfg.thinkingConfig = configuredThinkBudget > 0
@@ -7004,7 +7299,7 @@
                   '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to fix or change a specific formula, cell, header, or comment, update ONLY those exact target cells using `write_excel_range_or_formula` or `batch_write_excel_ranges`. NEVER delete/recreate the worksheet or rewrite unchanged rows.\n' +
                   '2. @workbook[sheetname] & ATTACHED FILES: For another open/attached workbook call `read_external_workbook(workbookName, sheetName)`; for the current workbook call `read_excel_range(sheetName, rangeAddress)`. Otherwise call `audit_workbook` (includeAllSheetsData: false) once. Any attached PDF/Word/Image/Text files are provided directly in the conversation.\n' +
                   '3. BATCH READS & WRITES: When reviewing multiple sheets, call `read_multiple_sheets_compact(sheetNames=[...])` in ONE turn, never re-read sheets already in context, and write any new output sheet in 1 call (using `=HYPERLINK("#\x27SheetName\x27!A1","SheetName!A1")` for cell links).\n' +
-                  '4. LOCAL ITC RECONCILIATION: For GST ITC Books (+) vs GSTR-2B (-), call `reconcile_itc_books_vs_2b` directly.\n' +
+                  '4. LOCAL ITC & PIVOT TABLES: For GST ITC Books (+) vs GSTR-2B (-), call `reconcile_itc_books_vs_2b` directly. For PivotTable layout, Tabular form, Repeat All Item Labels, or Subtotals, ALWAYS use `create_pivot_table` or `configure_pivot_table` (never guess PivotField properties in custom JS).\n' +
                   '5. COMPACT SCRIPT OUTPUTS & CLEAR CONCLUSION: Never dump giant raw arrays from `execute_custom_officejs`; finish with a concise executive summary in chat.')
           }
         ]
@@ -7015,7 +7310,7 @@
           turn++;
           // Preserve immutable prefix during the active run so Google's automatic context cache hits ~85-90% discount!
 
-          const isFinalForcedSynthesisTurn = turn === MAX_AGENT_TURNS;
+          const isFinalForcedSynthesisTurn = turn === MAX_AGENT_TURNS || forceTextSynthesisNextTurn;
           const remainingToolTurns = MAX_AGENT_TURNS - turn;
           statusInd.textContent = `Step ${turn}/${MAX_AGENT_TURNS}`;
           const modelBadgeSub = autoRouterDecision
@@ -7035,8 +7330,8 @@
             generationConfig: genConfig
           };
 
-          // On the final turn, keep `tools` declared (required when history has functionResponse parts)
-          // and set functionCallingConfig mode: 'NONE' so Gemini is GUARANTEED to output final text!
+          // On the final turn (or after circuit breaker), keep `tools` declared (required when history has functionResponse parts)
+          // and set functionCallingConfig mode: 'NONE' so Gemini outputs final text immediately!
           if (isFinalForcedSynthesisTurn) {
             payload.toolConfig = { functionCallingConfig: { mode: 'NONE' } };
           }
@@ -7185,12 +7480,24 @@
                   };
                 } else {
                   const rawResult = await executeExcelTool(fc);
-                  toolResult = capToolResultSize(fc.name, rawResult, 14000);
+                  toolResult = capToolResultSize(fc.name, rawResult, 5500);
                 }
               }
             } catch (toolErr) {
               if (toolErr && toolErr.name === 'AbortError') throw toolErr;
               toolResult = { error: toolErr.message };
+            }
+
+            const isFailure = Boolean(toolResult && (toolResult.error || toolResult.status === 'error' || toolResult.status === 'no_match'));
+            if (isFailure) {
+              const sig = `${fc.name}:${JSON.stringify(fc.args || {})}`;
+              consecutiveToolFailures++;
+              sameFailCount = (sig === lastFailedSig) ? sameFailCount + 1 : 1;
+              lastFailedSig = sig;
+            } else if (fc.name !== 'ask_user_clarification') {
+              consecutiveToolFailures = 0;
+              sameFailCount = 0;
+              lastFailedSig = '';
             }
 
             appendLogCard({
@@ -7209,8 +7516,16 @@
             });
           }
 
+          // Circuit breaker: stop spinning if a tool/script keeps failing repeatedly
+          if (sameFailCount >= 2 || consecutiveToolFailures >= 3) {
+            forceTextSynthesisNextTurn = true;
+            toolResponseParts.push({
+              text: `[System Circuit Breaker: Tool execution failed ${consecutiveToolFailures} time(s) (repeated failures detected). Stop calling tools immediately and provide a concise, honest summary of the issue and exact blocker to the user.]`
+            });
+          }
+
           // Inject a step-budget nudge when 3 or fewer steps remain so the model writes its sheet and concludes cleanly!
-          if (remainingToolTurns <= 3 && remainingToolTurns > 0) {
+          if (remainingToolTurns <= 3 && remainingToolTurns > 0 && !forceTextSynthesisNextTurn) {
             toolResponseParts.push({
               text: `[System Notice: ${remainingToolTurns} step(s) remaining in this run. Finish writing your output sheet now if not yet written, and prepare your final executive conclusion.]`
             });
@@ -7220,6 +7535,11 @@
             role: 'user',
             parts: toolResponseParts
           });
+
+          // Threshold-gated mid-loop pruning: preserves prefix cache on lean turns, caps runaway loops!
+          if (estimateConversationToolChars() > 18000) {
+            pruneHeavyToolDumpsInHistory(2);
+          }
         }
 
         // Guaranteed Final Conclusion fallback (valid Gemini turn structure: NEVER two consecutive user turns!)
@@ -7250,7 +7570,7 @@
           const costSnap = recordTokenUsage(data.usageMetadata, usedModelId);
           const parts = data.candidates?.[0]?.content?.parts || [];
           const textOut = parts.filter(p => !p.thought && p.text).map(p => p.text).join('\n\n').trim();
-          const finalMsg = textOut || 'The assistant reached the 20-step limit for this run. Type "continue" to resume from where it stopped.';
+          const finalMsg = textOut || `The assistant reached the ${MAX_AGENT_TURNS}-step limit for this run. Type "continue" to resume from where it stopped.`;
           appState.conversationHistory.push({ role: 'model', parts: [{ text: finalMsg }] });
           appendLogCard({
             role: 'model',
@@ -7262,7 +7582,7 @@
           });
           if (turn >= MAX_AGENT_TURNS) {
             appendResumeFromHereCard({
-              reasonTitle: 'Step Limit Reached (20/20)',
+              reasonTitle: `Step Limit Reached (${MAX_AGENT_TURNS}/${MAX_AGENT_TURNS})`,
               reasonDetail: 'All findings and completed steps are preserved. Click below to continue where it left off, or switch models with full memory.'
             });
           }
