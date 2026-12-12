@@ -980,6 +980,7 @@
         name: 'reconcile',
         desc: 'Reconcile Books (+) vs GSTR-2B (-) ITC and update Remarks',
         prompt: 'Reconcile the ITC entries on the active sheet. Positive amounts are Books and negative amounts are GSTR-2B. Update the Remarks column as Matched (must sum to zero), Only in Books, Only in 2B, or Partially Matched with the exact difference reason.',
+        hosts: ['Excel', 'Preview'],
         builtin: true
       },
       {
@@ -987,6 +988,7 @@
         name: 'audit',
         desc: 'Review active sheet for missing formulas and variances',
         prompt: 'Review the active worksheet for missing formulas, total checks, and notable variances. Summarize your findings before making any edits.',
+        hosts: ['Excel', 'Preview'],
         builtin: true
       },
       {
@@ -994,6 +996,7 @@
         name: 'formulas',
         desc: 'Find and fix #REF!, #NAME?, #VALUE!, #N/A, #DIV/0! errors',
         prompt: 'Scan the active worksheet for formula errors (#REF!, #NAME?, #VALUE!, #N/A, #DIV/0!), explain each issue clearly, and propose corrections.',
+        hosts: ['Excel', 'Preview'],
         builtin: true
       },
       {
@@ -1001,6 +1004,7 @@
         name: 'pivot',
         desc: 'Create a native PivotTable summary on a new worksheet',
         prompt: 'Create a native Excel PivotTable from the used range on the active sheet onto a new worksheet named Pivot_Summary.',
+        hosts: ['Excel', 'Preview'],
         builtin: true
       },
       {
@@ -1008,16 +1012,108 @@
         name: 'gstin',
         desc: 'Look up registered Indian GSTIN details for party names',
         prompt: 'Read the party names on the active sheet, search online for their registered Indian GSTIN numbers and state codes, and present the findings for review before filling the sheet.',
+        hosts: ['Excel', 'Preview'],
         builtin: true
       },
       {
         id: 'builtin_summary',
         name: 'summary',
-        desc: 'Generate a concise financial summary of the active sheet',
-        prompt: 'Summarize the key totals, trends, and exceptions on the active worksheet in a concise executive table.',
+        desc: 'Generate a concise executive summary of the active file',
+        prompt: 'Read the active file and summarize the key points, figures, risks, and action items in a concise executive format.',
+        hosts: ['Excel', 'Word', 'PowerPoint', 'Outlook', 'Preview'],
+        builtin: true
+      },
+      {
+        id: 'builtin_word_review',
+        name: 'review-clauses',
+        desc: 'Review active Word document for gaps, risks, and clarity',
+        prompt: 'Read the active Word document and list key clauses, obligations, inconsistencies, or missing points before proposing any edits.',
+        hosts: ['Word'],
+        builtin: true
+      },
+      {
+        id: 'builtin_word_visual',
+        name: 'add-visual',
+        desc: 'Generate a contextual illustration for the selected Word section',
+        prompt: 'Read the active Word document, identify the most impactful section, and generate and insert a clean context-aware illustration directly below that paragraph.',
+        hosts: ['Word'],
+        builtin: true
+      },
+      {
+        id: 'builtin_ppt_polish',
+        name: 'polish-slides',
+        desc: 'Review slides for crisp executive messaging and structure',
+        prompt: 'Read the active PowerPoint presentation and suggest concise, executive-ready improvements for each slide before applying edits.',
+        hosts: ['PowerPoint'],
+        builtin: true
+      },
+      {
+        id: 'builtin_ppt_visual',
+        name: 'slide-visual',
+        desc: 'Generate a tailored 16:9 visual for the current slide',
+        prompt: 'Read the current PowerPoint presentation context and generate and insert a clean 16:9 executive visual tailored to the active slide.',
+        hosts: ['PowerPoint'],
+        builtin: true
+      },
+      {
+        id: 'builtin_outlook_summarize',
+        name: 'summarize-email',
+        desc: 'Summarize the open email thread and action items',
+        prompt: 'Read the active Outlook email and summarize the sender request, key dates/numbers, and recommended next actions.',
+        hosts: ['Outlook'],
+        builtin: true
+      },
+      {
+        id: 'builtin_outlook_reply',
+        name: 'draft-reply',
+        desc: 'Draft a clear, professional reply to the active email',
+        prompt: 'Read the active Outlook email and prepare a concise, polite, professional reply (ask for clarification first if tone or key details are ambiguous).',
+        hosts: ['Outlook'],
         builtin: true
       }
     ];
+
+    function getHostLabelConfig() {
+      const h = appState.officeHost || 'Preview';
+      if (h === 'Word') {
+        return {
+          editBadge: 'Word Edit',
+          actionLabel: 'Word Action',
+          undoTitle: 'Undo last Word edit',
+          refTitle: 'Reference document or workbook (@)',
+          selTitle: 'Insert selected Word text',
+          refHeading: 'Select Context (@)'
+        };
+      }
+      if (h === 'PowerPoint') {
+        return {
+          editBadge: 'Slide Edit',
+          actionLabel: 'Slide Action',
+          undoTitle: 'Undo last slide edit',
+          refTitle: 'Reference presentation or workbook (@)',
+          selTitle: 'Insert active slide tag',
+          refHeading: 'Select Context (@)'
+        };
+      }
+      if (h === 'Outlook') {
+        return {
+          editBadge: 'Outlook Edit',
+          actionLabel: 'Email Action',
+          undoTitle: 'Undo last Outlook draft edit',
+          refTitle: 'Reference email or workbook (@)',
+          selTitle: 'Insert current email tag',
+          refHeading: 'Select Context (@)'
+        };
+      }
+      return {
+        editBadge: 'Excel Edit',
+        actionLabel: 'Spreadsheet Action',
+        undoTitle: 'Undo last spreadsheet edit',
+        refTitle: 'Reference a worksheet (@)',
+        selTitle: 'Insert currently selected cell range',
+        refHeading: 'Select Workbook (@)'
+      };
+    }
 
     function safeStorageGet(key, fallback) {
       try {
@@ -1711,12 +1807,66 @@
     async function undoLastAiMutation() {
       if (appState.undoStack.length === 0) return;
       const lastSnap = appState.undoStack.pop();
+      if (lastSnap.host === 'Word' && window.Word && typeof window.Word.run === 'function' && typeof lastSnap.bodyHtml === 'string') {
+        try {
+          await window.Word.run(async (context) => {
+            const body = context.document.body;
+            body.clear();
+            body.insertHtml(lastSnap.bodyHtml, window.Word.InsertLocation.start);
+            await context.sync();
+          });
+        } catch (err) {
+          // Ignore undo error
+        }
+        return;
+      }
+      if (lastSnap.host === 'Outlook' && window.Office && window.Office.context && window.Office.context.mailbox && window.Office.context.mailbox.item) {
+        const item = window.Office.context.mailbox.item;
+        if (typeof item.body.setAsync === 'function' && typeof lastSnap.bodyHtml === 'string') {
+          await new Promise((resolve) => {
+            item.body.setAsync(lastSnap.bodyHtml, { coercionType: window.Office.CoercionType.Html }, () => resolve());
+          });
+          if (typeof lastSnap.subject === 'string' && item.subject && typeof item.subject.setAsync === 'function') {
+            await new Promise((resolve) => item.subject.setAsync(lastSnap.subject, () => resolve()));
+          }
+        }
+        return;
+      }
+      if (lastSnap.host === 'PowerPoint' && window.PowerPoint && typeof window.PowerPoint.run === 'function' && Array.isArray(lastSnap.shapeSnapshots)) {
+        try {
+          await window.PowerPoint.run(async (context) => {
+            const slides = context.presentation.slides;
+            slides.load('items');
+            await context.sync();
+            const slide = slides.items[lastSnap.slideIndex];
+            if (slide) {
+              const shapes = slide.shapes;
+              shapes.load('items/id,items/name');
+              await context.sync();
+              for (const snap of lastSnap.shapeSnapshots) {
+                const sh = shapes.items.find(s => s.id === snap.id || s.name === snap.name);
+                if (sh && sh.textFrame && sh.textFrame.textRange) {
+                  sh.textFrame.textRange.text = snap.text;
+                }
+              }
+              await context.sync();
+            }
+          });
+        } catch (err) {
+          // Ignore undo error
+        }
+        return;
+      }
       if (appState.isExcelHost && window.Excel && typeof window.Excel.run === 'function' && lastSnap.isExcel) {
         try {
           await window.Excel.run(async (context) => {
-            const sheet = context.workbook.worksheets.getItem(lastSnap.sheetName);
-            const r = sheet.getRange(lastSnap.rangeAddress);
-            r.formulas = lastSnap.formulas;
+            const sheets = context.workbook.worksheets;
+            const items = Array.isArray(lastSnap.batchItems) ? lastSnap.batchItems : [lastSnap];
+            for (const item of items) {
+              const sheet = sheets.getItem(item.sheetName);
+              const r = sheet.getRange(item.rangeAddress);
+              r.formulas = item.formulas;
+            }
             await context.sync();
           });
         } catch (err) {
@@ -2353,18 +2503,26 @@
     ];
 
     // Universal Office Host Tool Sets (Only the active host's tools are sent to Gemini to minimize input tokens!)
-    const SHARED_OFFICE_TOOL_NAMES = new Set(['ask_user_clarification', 'list_connected_workbooks', 'read_external_workbook', 'google_web_search', 'fetch_web_page_or_api', 'generate_and_insert_image', 'get_forex_exchange_rate', 'get_stock_market_data']);
+    const SHARED_OFFICE_TOOL_NAMES = new Set(['ask_user_clarification', 'list_all_workbooks', 'read_external_workbook', 'google_web_search', 'fetch_web_page_or_api', 'generate_and_insert_image', 'get_forex_exchange_rate', 'get_stock_market_data']);
 
     const WORD_AGENT_DECLARATIONS = [
       {
         name: 'word_read_document',
-        description: 'Reads the active Microsoft Word document text, headings, and currently selected text (token-capped preview).',
+        description: 'Reads the active Microsoft Word document text, headings, and currently selected text with optional character offset pagination.',
         parameters: {
           type: 'OBJECT',
           properties: {
             includeHeadingsOnly: {
               type: 'BOOLEAN',
               description: 'If true, returns only headings/outline and selected text to save tokens.'
+            },
+            startChar: {
+              type: 'NUMBER',
+              description: 'Optional 0-based character offset for reading further sections of long documents (default 0).'
+            },
+            maxChars: {
+              type: 'NUMBER',
+              description: 'Optional character chunk size (default 6000, max 12000).'
             }
           }
         }
@@ -2459,8 +2617,14 @@
     const PPT_AGENT_DECLARATIONS = [
       {
         name: 'ppt_read_presentation',
-        description: 'Reads the active Microsoft PowerPoint presentation slide count, titles, and text shapes (token-capped).',
-        parameters: { type: 'OBJECT', properties: {} }
+        description: 'Reads the active Microsoft PowerPoint presentation slide count, titles, shape names, and text shapes with optional slide range pagination.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            startSlide: { type: 'NUMBER', description: 'Optional 1-based starting slide number (default 1).' },
+            maxSlides: { type: 'NUMBER', description: 'Optional max slides to return (default 15, max 25).' }
+          }
+        }
       },
       {
         name: 'ppt_add_slide',
@@ -2472,6 +2636,20 @@
             bodyText: { type: 'STRING', description: 'Slide body or bullet points separated by newlines.' }
           },
           required: ['title']
+        }
+      },
+      {
+        name: 'ppt_update_slide',
+        description: 'Updates text on an existing PowerPoint slide by slideNumber and either shapeName or find/replace text.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            slideNumber: { type: 'NUMBER', description: '1-based slide number to update.' },
+            shapeName: { type: 'STRING', description: 'Optional exact shape name from ppt_read_presentation.' },
+            searchText: { type: 'STRING', description: 'Optional existing text snippet inside a shape to replace.' },
+            newText: { type: 'STRING', description: 'Replacement or new text for the matched shape.' }
+          },
+          required: ['slideNumber', 'newText']
         }
       },
       {
@@ -2557,7 +2735,7 @@
         if (d.name === 'ask_user_clarification') return true;
         if ((d.name === 'google_web_search' || d.name === 'fetch_web_page_or_api') && !needsWeb) return false;
         if ((d.name === 'get_forex_exchange_rate' || d.name === 'get_stock_market_data') && !needsMarket) return false;
-        if ((d.name === 'list_connected_workbooks' || d.name === 'read_external_workbook') && !needsExternal) return false;
+        if ((d.name === 'list_all_workbooks' || d.name === 'read_external_workbook') && !needsExternal) return false;
         if (d.name === 'generate_and_insert_image' && !needsImage) return false;
         return SHARED_OFFICE_TOOL_NAMES.has(d.name);
       });
@@ -2586,6 +2764,9 @@
         'execute_custom_officejs'
       ]);
       if (/reconcil|2b|itc|gstr/i.test(p)) coreExcel.add('reconcile_itc_books_vs_2b');
+      if (/reconcil|compare|cross.?sheet|cross.?workbook/i.test(p) || needsExternal) {
+        coreExcel.add('reconcile_workbooks_or_sheets');
+      }
       if (/pivot/i.test(p)) coreExcel.add('create_pivot_table');
       if (/table/i.test(p)) coreExcel.add('create_excel_table');
       if (/chart|graph|plot/i.test(p)) coreExcel.add('create_excel_chart');
@@ -2603,8 +2784,9 @@
         coreExcel.add('generate_and_insert_image');
       }
       if (needsExternal) {
-        coreExcel.add('list_connected_workbooks');
+        coreExcel.add('list_all_workbooks');
         coreExcel.add('read_external_workbook');
+        coreExcel.add('import_external_sheet');
       }
 
       return [{ functionDeclarations: allExcelDecls.filter(d => coreExcel.has(d.name)) }];
@@ -2970,6 +3152,19 @@
       `;
       chatLog.appendChild(card);
       chatLog.scrollTop = chatLog.scrollHeight;
+
+      // Persist compact metadata (without multi-MB base64) so image history survives without blowing localStorage quota
+      const summaryLine = `${placementNote || 'Generated image'}${caption ? ` — "${caption}"` : ''}`;
+      appState.renderedCards.push({
+        role: 'model',
+        title: formatShortModelName(modelUsed || 'image'),
+        bodyHtml: `🖼️ ${escapeHtml(summaryLine)}`,
+        rawText: summaryLine,
+        badgeText: costInr !== null && costInr !== undefined ? `₹${costInr.toFixed(2)}` : 'Visual',
+        badgeColor: 'text-emerald-300',
+        isCollapsibleTool: false
+      });
+      saveCurrentSessionToHistory();
     }
 
     async function executeExcelTool(functionCall) {
@@ -3138,6 +3333,17 @@
           const body = context.document.body;
           const sel = context.document.getSelection();
 
+          // Helper to snapshot Word body HTML for Undo (capped at 500 KB to preserve memory)
+          const pushWordUndoSnapshot = async () => {
+            try {
+              const htmlRes = body.getHtml();
+              await context.sync();
+              if (htmlRes && typeof htmlRes.value === 'string' && htmlRes.value.length <= 500000) {
+                appState.undoStack.push({ host: 'Word', bodyHtml: htmlRes.value });
+              }
+            } catch (_) {}
+          };
+
           if (name === 'word_read_document') {
             body.load('text');
             sel.load('text');
@@ -3148,25 +3354,34 @@
               .filter(p => /heading|title/i.test(String(p.style || '')))
               .map(p => p.text.trim())
               .filter(Boolean)
-              .slice(0, 40);
+              .slice(0, 60);
             if (args.includeHeadingsOnly) {
               return {
                 host: 'Word',
                 selectedText: (sel.text || '').slice(0, 1200),
                 headings,
-                totalParagraphs: paras.items.length
+                totalParagraphs: paras.items.length,
+                totalChars: (body.text || '').length
               };
             }
+            const fullText = body.text || '';
+            const startChar = Math.max(0, Number(args.startChar) || 0);
+            const maxChars = Math.min(12000, Math.max(500, Number(args.maxChars) || 6000));
+            const slice = fullText.slice(startChar, startChar + maxChars);
             return {
               host: 'Word',
               selectedText: (sel.text || '').slice(0, 1200),
               headings,
               totalParagraphs: paras.items.length,
-              bodyPreview: (body.text || '').slice(0, 3200)
+              totalChars: fullText.length,
+              startChar,
+              hasMore: startChar + slice.length < fullText.length,
+              bodyPreview: slice
             };
           }
 
           if (name === 'word_insert_formatted_html') {
+            await pushWordUndoSnapshot();
             const loc = args.location || 'End';
             const markup = String(args.htmlContent || '');
             if (loc === 'ReplaceBody') {
@@ -3184,6 +3399,7 @@
           }
 
           if (name === 'word_insert_or_replace_text') {
+            await pushWordUndoSnapshot();
             const loc = args.location || 'ReplaceSelection';
             if (loc === 'Start') body.insertText(args.text, window.Word.InsertLocation.start);
             else if (loc === 'End') body.insertText('\n' + args.text, window.Word.InsertLocation.end);
@@ -3194,6 +3410,7 @@
           }
 
           if (name === 'word_find_and_replace') {
+            await pushWordUndoSnapshot();
             const results = body.search(args.searchText, { matchCase: Boolean(args.matchCase) });
             results.load('items');
             await context.sync();
@@ -3205,6 +3422,7 @@
           if (name === 'word_insert_table') {
             const rows = Array.isArray(args.rows) ? args.rows : [];
             if (!rows.length) return { status: 'error', message: 'No rows provided for Word table.' };
+            await pushWordUndoSnapshot();
             const cols = rows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 1);
             const normalized = rows.map(r => Array.from({ length: cols }, (_, i) => String((r && r[i]) ?? '')));
             const target = args.location === 'Selection' ? sel : body;
@@ -3243,29 +3461,90 @@
                 const slides = context.presentation.slides;
                 slides.load('items/id');
                 await context.sync();
+                const startIdx = Math.max(0, (Number(args.startSlide) || 1) - 1);
+                const maxSlides = Math.min(25, Math.max(1, Number(args.maxSlides) || 15));
+                const endIdx = Math.min(slides.items.length, startIdx + maxSlides);
                 const summaries = [];
-                const limit = Math.min(slides.items.length, 15);
-                for (let i = 0; i < limit; i++) {
+                for (let i = startIdx; i < endIdx; i++) {
                   const shapes = slides.items[i].shapes;
                   shapes.load('items/name,items/textFrame/textRange/text');
                   await context.sync().catch(() => {});
-                  const texts = [];
+                  const shapeEntries = [];
                   for (const sh of (shapes.items || [])) {
                     try {
                       if (sh.textFrame && sh.textFrame.textRange && sh.textFrame.textRange.text) {
-                        texts.push(sh.textFrame.textRange.text.trim());
+                        shapeEntries.push({
+                          shapeName: sh.name || '',
+                          text: sh.textFrame.textRange.text.trim().slice(0, 280)
+                        });
                       }
                     } catch (_) {}
                   }
-                  summaries.push({ slide: i + 1, text: texts.filter(Boolean).join(' | ').slice(0, 260) });
+                  summaries.push({
+                    slide: i + 1,
+                    shapes: shapeEntries,
+                    text: shapeEntries.map(s => s.text).filter(Boolean).join(' | ').slice(0, 600)
+                  });
                 }
-                return { host: 'PowerPoint', totalSlides: slides.items.length, slidesPreview: summaries };
+                return {
+                  host: 'PowerPoint',
+                  totalSlides: slides.items.length,
+                  startSlide: startIdx + 1,
+                  hasMore: endIdx < slides.items.length,
+                  slidesPreview: summaries
+                };
               });
             } catch (err) {
               return { host: 'PowerPoint', note: `Partial read: ${err.message}` };
             }
           }
           return { status: 'error', message: 'Open this add-in inside Microsoft PowerPoint to read slides.' };
+        }
+
+        if (name === 'ppt_update_slide') {
+          if (window.PowerPoint && typeof window.PowerPoint.run === 'function') {
+            return await window.PowerPoint.run(async (context) => {
+              const slides = context.presentation.slides;
+              slides.load('items/id');
+              await context.sync();
+              const slideIdx = (Number(args.slideNumber) || 1) - 1;
+              if (slideIdx < 0 || slideIdx >= slides.items.length) {
+                return { status: 'error', message: `Slide ${args.slideNumber} does not exist (total: ${slides.items.length}).` };
+              }
+              const shapes = slides.items[slideIdx].shapes;
+              shapes.load('items/id,items/name,items/textFrame/textRange/text');
+              await context.sync();
+
+              const shapeSnapshots = [];
+              let updatedCount = 0;
+              for (const sh of (shapes.items || [])) {
+                let currentText = '';
+                try {
+                  currentText = (sh.textFrame && sh.textFrame.textRange && sh.textFrame.textRange.text) || '';
+                } catch (_) {
+                  continue;
+                }
+                const matchesShape = args.shapeName && String(sh.name || '').toLowerCase() === String(args.shapeName).toLowerCase();
+                const matchesText = args.searchText && currentText.includes(String(args.searchText));
+                if (matchesShape) {
+                  shapeSnapshots.push({ id: sh.id, name: sh.name, text: currentText });
+                  sh.textFrame.textRange.text = String(args.newText || '');
+                  updatedCount++;
+                } else if (matchesText) {
+                  shapeSnapshots.push({ id: sh.id, name: sh.name, text: currentText });
+                  sh.textFrame.textRange.text = currentText.replace(String(args.searchText), String(args.newText || ''));
+                  updatedCount++;
+                }
+              }
+              if (updatedCount > 0) {
+                appState.undoStack.push({ host: 'PowerPoint', slideIndex: slideIdx, shapeSnapshots });
+                await context.sync();
+                return { status: 'ppt_slide_updated', slideNumber: slideIdx + 1, shapesUpdated: updatedCount };
+              }
+              return { status: 'no_match', message: 'No matching shape or text found on the specified slide.' };
+            });
+          }
+          return { status: 'error', message: 'Open this add-in inside Microsoft PowerPoint to update slides.' };
         }
 
         if (name === 'ppt_add_slide') {
@@ -3334,6 +3613,14 @@
               item.cc.getAsync(r => resolve(formatRecips(r.value)));
             } else resolve('');
           });
+          const fromVal = await new Promise((resolve) => {
+            if (!item.from) { resolve(''); return; }
+            if (typeof item.from.getAsync === 'function') {
+              item.from.getAsync(r => resolve(r.value ? `${r.value.displayName || ''} <${r.value.emailAddress || ''}>`.trim() : ''));
+            } else {
+              resolve(`${item.from.displayName || ''} <${item.from.emailAddress || ''}>`.trim());
+            }
+          });
           const bodyVal = await new Promise((resolve) => {
             item.body.getAsync(window.Office.CoercionType.Text, (r) => resolve(r.value || ''));
           });
@@ -3341,7 +3628,7 @@
             host: 'Outlook',
             mode: isCompose ? 'Compose' : 'Read',
             subject: subjectVal,
-            from: item.from ? `${item.from.displayName || ''} <${item.from.emailAddress || ''}>` : '',
+            from: fromVal,
             to: toVal,
             cc: ccVal,
             bodyText: String(bodyVal || '').slice(0, 4200),
@@ -3356,12 +3643,19 @@
           return `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;line-height:1.45;">${escaped}</div>`;
         };
 
+        const pushOutlookUndoSnapshot = async (existingHtml) => {
+          let prevSubject = undefined;
+          if (item.subject && typeof item.subject.getAsync === 'function') {
+            prevSubject = await new Promise((resolve) => item.subject.getAsync(r => resolve(r.value || '')));
+          } else if (typeof item.subject === 'string') {
+            prevSubject = item.subject;
+          }
+          appState.undoStack.push({ host: 'Outlook', bodyHtml: String(existingHtml || ''), subject: prevSubject });
+        };
+
         if (name === 'outlook_patch_draft_text') {
           if (typeof item.body.setAsync !== 'function') {
             return { status: 'error', message: 'Active email is in Read Mode. Use outlook_open_reply to draft a reply.' };
-          }
-          if (args.subject && item.subject && typeof item.subject.setAsync === 'function') {
-            await new Promise((resolve) => item.subject.setAsync(String(args.subject), () => resolve()));
           }
           const currentHtml = await new Promise((resolve) => {
             item.body.getAsync(window.Office.CoercionType.Html, (r) => resolve(r.value || ''));
@@ -3399,6 +3693,11 @@
             return { status: 'no_match', appliedCount: 0, notFound, message: 'None of the findText strings matched the current draft. Read the draft again or check exact wording.' };
           }
 
+          await pushOutlookUndoSnapshot(currentHtml);
+          if (args.subject && item.subject && typeof item.subject.setAsync === 'function') {
+            await new Promise((resolve) => item.subject.setAsync(String(args.subject), () => resolve()));
+          }
+
           const writeRes = await new Promise((resolve) => {
             item.body.setAsync(updatedHtml, { coercionType: window.Office.CoercionType.Html }, (r) => {
               if (r.status === window.Office.AsyncResultStatus.Succeeded) {
@@ -3415,6 +3714,10 @@
           if (typeof item.body.setAsync !== 'function') {
             return { status: 'error', message: 'Active email is in Read Mode. Call outlook_open_reply instead to open a Reply window.' };
           }
+          const existingHtml = await new Promise((resolve) => {
+            item.body.getAsync(window.Office.CoercionType.Html, (r) => resolve(r.value || ''));
+          });
+          await pushOutlookUndoSnapshot(existingHtml);
           if (args.subject && item.subject && typeof item.subject.setAsync === 'function') {
             await new Promise((resolve) => item.subject.setAsync(String(args.subject), () => resolve()));
           }
@@ -3441,9 +3744,6 @@
           }
 
           // Default: ReplaceDraftBody — cleanly replaces user draft while preserving any quoted reply/forward thread!
-          const existingHtml = await new Promise((resolve) => {
-            item.body.getAsync(window.Office.CoercionType.Html, (r) => resolve(r.value || ''));
-          });
           let preservedThreadHtml = '';
           const threadMarkers = ['<div id="divRplyFwdMsg"', '<div id="appendonsend"', '<hr '];
           for (const marker of threadMarkers) {
@@ -3615,38 +3915,42 @@
         };
       }
 
-      if (name === 'reconcile_workbooks_or_sheets') {
-        let rowsA = [];
-        if (/^active$/i.test(args.sourceA_Workbook || 'ACTIVE')) {
-          const resA = await executeExcelTool({
-            name: 'read_excel_range',
-            args: { rangeAddress: 'A1:M120', sheetName: args.sourceA_Sheet }
-          });
-          rowsA = resA.values || [];
-        } else {
-          const resA = await executeExcelTool({
-            name: 'read_external_workbook',
-            args: { workbookName: args.sourceA_Workbook, sheetName: args.sourceA_Sheet }
-          });
-          if (!resA.values && !resA.compactRows) return resA;
-          rowsA = resA.values || [];
+      const readRawMatrixFromWorkbook = async (workbookName = 'ACTIVE', sheetName = '', rangeAddr = 'A1:M120') => {
+        if (/^active$/i.test(workbookName || 'ACTIVE')) {
+          if (appState.isExcelHost && window.Excel && typeof window.Excel.run === 'function') {
+            return await window.Excel.run(async (context) => {
+              const sheets = context.workbook.worksheets;
+              const activeSheetObj = sheets.getActiveWorksheet();
+              const targetSheet = await resolveWorksheetInExcel(context, sheets, sheetName, activeSheetObj);
+              const rng = rangeAddr
+                ? targetSheet.getRange(extractSheetAndCleanAddress(sheetName, rangeAddr).cleanAddress)
+                : targetSheet.getUsedRangeOrNullObject();
+              rng.load(['isNullObject', 'values', 'formulas']);
+              await context.sync();
+              if (rng.isNullObject) return { values: [], formulas: [] };
+              return { values: rng.values || [], formulas: rng.formulas || [] };
+            });
+          }
+          return { values: virtualSheet.values || [], formulas: virtualSheet.formulas || [] };
         }
+        loadSharedWorkbookBridge();
+        const matchedWb = findExternalWorkbookMatch(workbookName);
+        if (matchedWb && matchedWb.sheets) {
+          const sNames = Object.keys(matchedWb.sheets);
+          const target = (sheetName && sNames.find(s => s.toLowerCase() === sheetName.toLowerCase())) || sNames[0];
+          const sObj = matchedWb.sheets[target];
+          return { values: (sObj && sObj.values ? sObj.values.slice(0, 250) : []), formulas: [] };
+        }
+        return { error: `External workbook "${workbookName}" is not attached or open in Live Sync.` };
+      };
 
-        let rowsB = [];
-        if (/^active$/i.test(args.sourceB_Workbook || '')) {
-          const resB = await executeExcelTool({
-            name: 'read_excel_range',
-            args: { rangeAddress: 'A1:M120', sheetName: args.sourceB_Sheet }
-          });
-          rowsB = resB.values || [];
-        } else {
-          const resB = await executeExcelTool({
-            name: 'read_external_workbook',
-            args: { workbookName: args.sourceB_Workbook, sheetName: args.sourceB_Sheet }
-          });
-          if (!resB.values && !resB.compactRows) return resB;
-          rowsB = resB.values || [];
-        }
+      if (name === 'reconcile_workbooks_or_sheets') {
+        const resA = await readRawMatrixFromWorkbook(args.sourceA_Workbook || 'ACTIVE', args.sourceA_Sheet || '', 'A1:M150');
+        if (resA.error) return resA;
+        const resB = await readRawMatrixFromWorkbook(args.sourceB_Workbook || 'ACTIVE', args.sourceB_Sheet || '', 'A1:M150');
+        if (resB.error) return resB;
+        const rowsA = resA.values || [];
+        const rowsB = resB.values || [];
 
         const summarizeGrid = (grid) => {
           const headers = (grid[0] || []).map((h, i) => String(h || `Col_${indexToColLetter(i)}`));
@@ -3672,7 +3976,7 @@
       }
 
       if (name === 'diagnose_and_fix_formula_errors') {
-        const auditRes = await executeExcelTool({ name: 'read_excel_range', args: { rangeAddress: 'A1:N60', sheetName: args.sheetName } });
+        const auditRes = await readRawMatrixFromWorkbook('ACTIVE', args.sheetName || '', 'A1:N120');
         const vals = auditRes.values || [];
         const forms = auditRes.formulas || [];
         const errorsFound = [];
@@ -3820,21 +4124,37 @@
           if (name === 'batch_write_excel_ranges') {
             const writes = Array.isArray(args.writes) ? args.writes : [];
             const results = [];
+            const undoBatch = [];
+            const touchedSheets = new Map();
+            const writeTargets = [];
+
             for (const w of writes) {
               const resolved = extractSheetAndCleanAddress(w.sheetName, w.rangeAddress);
-              let wSheet = resolved.sheetName
-                ? sheets.getItemOrNullObject(resolved.sheetName)
-                : activeSheetObj;
-              if (resolved.sheetName) {
-                wSheet.load('isNullObject');
-                await context.sync();
-                if (wSheet.isNullObject) wSheet = activeSheetObj;
-              }
+              const wSheet = await resolveWorksheetInExcel(context, sheets, resolved.sheetName, activeSheetObj);
+              wSheet.load('name');
               const r = wSheet.getRange(resolved.cleanAddress);
-              r.formulas = w.valuesOrFormulas;
-              results.push(`${resolved.sheetName || 'Active'}!${resolved.cleanAddress}`);
+              r.load('formulas');
+              writeTargets.push({ w, resolved, wSheet, r });
             }
-            activeSheetObj.getUsedRangeOrNullObject().format.autofitColumns();
+            await context.sync();
+
+            for (const item of writeTargets) {
+              undoBatch.push({
+                isExcel: true,
+                sheetName: item.wSheet.name,
+                rangeAddress: item.resolved.cleanAddress,
+                formulas: item.r.formulas
+              });
+              item.r.formulas = item.w.valuesOrFormulas;
+              touchedSheets.set(item.wSheet.name, item.wSheet);
+              results.push(`${item.wSheet.name}!${item.resolved.cleanAddress}`);
+            }
+            if (undoBatch.length > 0) {
+              appState.undoStack.push({ isExcel: true, batchItems: undoBatch });
+            }
+            for (const sObj of touchedSheets.values()) {
+              sObj.getUsedRangeOrNullObject().format.autofitColumns();
+            }
             await context.sync();
             return {
               status: 'batch_written_to_excel',
@@ -4053,8 +4373,11 @@
             const vals = targetRange.values;
             const headers = vals[0].map(h => String(h || '').trim().toLowerCase().replace(/\s+/g, ' '));
             const findCol = (patterns, fallback) => {
-              const idx = headers.findIndex(h => patterns.some(p => h.includes(p)));
-              return idx >= 0 ? idx : fallback;
+              for (const p of patterns) {
+                const idx = headers.findIndex(h => h.includes(p));
+                if (idx >= 0) return idx;
+              }
+              return fallback;
             };
             const colBase = findCol(['base', 'source', 'type'], 0);
             const colParty = findCol(['party', 'supplier', 'vendor', 'trade name'], 2);
@@ -5084,13 +5407,14 @@
         .replace(/>/g, '&gt;');
     }
 
-    function appendLogCard({ role, title, bodyHtml, rawText = '', badgeText, badgeColor = 'text-neon-cyan', isCollapsibleTool = false, toolSummary = '', showRetry = false }) {
+    function appendLogCard({ role, title, bodyHtml, rawText = '', badgeText, badgeColor = 'text-neon-cyan', isCollapsibleTool = false, toolSummary = '', showRetry = false, skipSave = false }) {
       const starter = document.getElementById('welcomeStarterCard');
       if (starter) starter.classList.add('hidden');
 
       const chatLog = document.getElementById('chatLog');
       const wrapper = document.createElement('div');
       const plainCopyText = rawText || bodyHtml.replace(/<[^>]+>/g, '');
+      const canExportToSheet = appState.officeHost === 'Excel' || appState.officeHost === 'Preview';
 
       if (isCollapsibleTool) {
         wrapper.className = 'rounded-lg border border-amber-500/30 bg-obsidian-900/60 text-xs overflow-hidden selectable-text';
@@ -5116,11 +5440,11 @@
         wrapper.className = `p-3 rounded-xl border ${borderClass} text-xs leading-relaxed space-y-1.5 selectable-text`;
         wrapper.innerHTML = `
           <div class="flex items-center justify-between gap-1">
-            <span class="font-mono text-[10px] font-bold uppercase tracking-wider ${badgeColor} truncate">${title}</span>
+            <span class="font-mono text-[10px] font-bold uppercase tracking-wider ${badgeColor} truncate">${escapeHtml(title)}</span>
             <div class="flex items-center gap-1 shrink-0">
-              ${badgeText ? `<span class="font-mono text-[9px] px-1.5 py-0.5 rounded bg-obsidian-950 text-slate-400 border border-obsidian-700">${badgeText}</span>` : ''}
+              ${badgeText ? `<span class="font-mono text-[9px] px-1.5 py-0.5 rounded bg-obsidian-950 text-slate-400 border border-obsidian-700">${escapeHtml(badgeText)}</span>` : ''}
               ${showRetry ? `<button type="button" class="retry-turn-btn font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition">↻ Retry</button>` : ''}
-              ${role === 'model' ? `<button type="button" class="export-sheet-btn font-mono text-[10px] px-1.5 py-0.5 rounded bg-obsidian-950 hover:bg-obsidian-800 text-neon-cyan border border-teal-500/30 transition" title="Write this output into a new Excel worksheet">📥 Sheet</button>` : ''}
+              ${role === 'model' && canExportToSheet ? `<button type="button" class="export-sheet-btn font-mono text-[10px] px-1.5 py-0.5 rounded bg-obsidian-950 hover:bg-obsidian-800 text-neon-cyan border border-teal-500/30 transition" title="Write this output into a new Excel worksheet">📥 Sheet</button>` : ''}
               <button type="button" class="copy-msg-btn font-mono text-[10px] px-1.5 py-0.5 rounded bg-obsidian-950 hover:bg-obsidian-800 text-slate-300 border border-obsidian-700 transition" title="Copy message text">📋</button>
             </div>
           </div>
@@ -5150,7 +5474,9 @@
       chatLog.scrollTop = chatLog.scrollHeight;
 
       appState.renderedCards.push({ role, title, bodyHtml, rawText: plainCopyText, badgeText, badgeColor, isCollapsibleTool, toolSummary });
-      saveCurrentSessionToHistory();
+      if (!skipSave) {
+        saveCurrentSessionToHistory();
+      }
     }
 
     function saveCurrentSessionToHistory() {
@@ -5195,7 +5521,7 @@
         <div id="welcomeStarterCard" class="p-3 rounded-xl bg-obsidian-900/75 border border-obsidian-800 space-y-1.5">
           <div class="text-xs font-semibold text-slate-200">New conversation</div>
           <p class="text-[11px] text-slate-400 leading-relaxed">
-            Type <span class="font-mono text-neon-cyan">/</span> for saved prompts or <span class="font-mono text-amber-300">@</span> to reference a worksheet. Spreadsheet edits will ask for your approval first.
+            Type <span class="font-mono text-neon-cyan">/</span> for saved prompts, or <span class="font-mono text-amber-300">@</span> to reference the active workbook, document, presentation, or email. Edits always ask for your approval first.
           </p>
         </div>
       `;
@@ -5212,7 +5538,8 @@
 
       const chatLog = document.getElementById('chatLog');
       chatLog.innerHTML = '';
-      (found.renderedCards || []).forEach(card => appendLogCard(card));
+      (found.renderedCards || []).forEach(card => appendLogCard({ ...card, skipSave: true }));
+      updateHistoryBadgeAndList();
       document.getElementById('historyDrawerOverlay').classList.add('hidden');
       switchTab('agent');
     }
@@ -5571,18 +5898,18 @@
 
           // If a model returns HTTP 400 (e.g. "Request contains an invalid argument.") while thinkingConfig is set
           // (for example, models that reject thinkingBudget: 0 or thinkingConfig), retry cleanly without thinkingConfig!
-          if ((response.status === 400 || /thinkingConfig|thinking_budget|thinkingBudget|invalid argument/i.test(errMsg)) && payload.generationConfig && payload.generationConfig.thinkingConfig) {
+          if ((response.status === 400 || /thinkingConfig|thinking_budget|thinkingBudget|invalid argument/i.test(errMsg)) && activePayload.generationConfig && activePayload.generationConfig.thinkingConfig) {
             // If NIL (0) was rejected, first try a minimal cap (128 tokens) if it's a thinking model, then fall back to omitting thinkingConfig
             const triedPayloads = [];
-            if (payload.generationConfig.thinkingConfig.thinkingBudget === 0) {
+            if (activePayload.generationConfig.thinkingConfig.thinkingBudget === 0) {
               triedPayloads.push({
-                ...payload,
-                generationConfig: { ...payload.generationConfig, thinkingConfig: { thinkingBudget: 128 } }
+                ...activePayload,
+                generationConfig: { ...activePayload.generationConfig, thinkingConfig: { thinkingBudget: 128 } }
               });
             }
-            const strippedGen = { ...payload.generationConfig };
+            const strippedGen = { ...activePayload.generationConfig };
             delete strippedGen.thinkingConfig;
-            triedPayloads.push({ ...payload, generationConfig: strippedGen });
+            triedPayloads.push({ ...activePayload, generationConfig: strippedGen });
 
             for (const altPayload of triedPayloads) {
               const retryAlt = await fetch(endpoint, {
@@ -5647,6 +5974,7 @@
     const MUTATING_EXCEL_TOOLS = new Set([
       'write_excel_range_or_formula',
       'batch_write_excel_ranges',
+      'import_external_sheet',
       'reconcile_itc_books_vs_2b',
       'create_pivot_table',
       'create_excel_table',
@@ -5662,6 +5990,7 @@
       'word_add_comment',
       'execute_custom_wordjs',
       'ppt_add_slide',
+      'ppt_update_slide',
       'ppt_insert_text_on_slide',
       'outlook_patch_draft_text',
       'outlook_update_draft',
@@ -5673,6 +6002,9 @@
     function describePlannedEdit(fc) {
       const a = fc.args || {};
       const sheet = a.sheetName ? ` on "${a.sheetName}"` : ' on the active sheet';
+      if (fc.name === 'import_external_sheet') {
+        return `Import "${a.sourceSheetName || 'first sheet'}" from "${a.workbookName || 'external workbook'}" into sheet "${a.targetSheetName || 'Imported_Sheet'}".`;
+      }
       if (fc.name === 'reconcile_itc_books_vs_2b') {
         return `Reconcile Books vs. GSTR-2B entries${sheet} and update the Remarks column.`;
       }
@@ -5723,6 +6055,9 @@
       if (fc.name === 'ppt_add_slide') {
         return `Add a new slide ("${a.title || 'New Slide'}") to PowerPoint.`;
       }
+      if (fc.name === 'ppt_update_slide') {
+        return `Update text on PowerPoint slide ${a.slideNumber || '?'}.`;
+      }
       if (fc.name === 'ppt_insert_text_on_slide') {
         return 'Insert text onto the active PowerPoint slide.';
       }
@@ -5752,7 +6087,7 @@
         card.innerHTML = `
           <div class="flex items-center justify-between gap-2">
             <span class="text-[11px] font-semibold text-amber-300">Permission Required</span>
-            <span class="text-[10px] font-mono text-slate-400">Excel Edit</span>
+            <span class="text-[10px] font-mono text-slate-400">${escapeHtml(getHostLabelConfig().editBadge)}</span>
           </div>
           <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(summary)}</p>
           <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
@@ -5873,6 +6208,26 @@
       if (!Array.isArray(appState.promptLibrary)) {
         appState.promptLibrary = JSON.parse(JSON.stringify(DEFAULT_SLASH_PROMPTS));
         safeStorageSet(STORAGE_KEYS.PROMPT_LIBRARY, appState.promptLibrary);
+      } else {
+        // Merge in any newly added host-specific built-in prompts (without overwriting user edits)
+        const existingIds = new Set(appState.promptLibrary.map(p => p.id));
+        const defaultMap = new Map(DEFAULT_SLASH_PROMPTS.map(p => [p.id, p]));
+        let changed = false;
+        appState.promptLibrary = appState.promptLibrary.map(p => {
+          const def = defaultMap.get(p.id);
+          if (def && !p.hosts && def.hosts) {
+            changed = true;
+            return { ...p, hosts: def.hosts };
+          }
+          return p;
+        });
+        for (const def of DEFAULT_SLASH_PROMPTS) {
+          if (!existingIds.has(def.id) && !def.hosts?.includes('Excel')) {
+            appState.promptLibrary.push(JSON.parse(JSON.stringify(def)));
+            changed = true;
+          }
+        }
+        if (changed) safeStorageSet(STORAGE_KEYS.PROMPT_LIBRARY, appState.promptLibrary);
       }
       return appState.promptLibrary;
     }
@@ -5965,10 +6320,13 @@
     function renderSlashMenu(filterQuery = '') {
       const listEl = document.getElementById('slashMenuList');
       if (!listEl) return;
+      const host = appState.officeHost || 'Preview';
       const q = (filterQuery || '').replace(/^\//, '').trim().toLowerCase();
-      const prompts = getAllSlashPrompts().filter(p =>
-        !q || p.name.toLowerCase().includes(q) || (p.desc || '').toLowerCase().includes(q)
-      );
+      const prompts = getAllSlashPrompts().filter(p => {
+        const hostMatch = !p.builtin || !Array.isArray(p.hosts) || p.hosts.includes(host) || host === 'Preview';
+        if (!hostMatch) return false;
+        return !q || p.name.toLowerCase().includes(q) || (p.desc || '').toLowerCase().includes(q);
+      });
 
       if (!prompts.length) {
         listEl.innerHTML = '<div class="py-2 px-2 text-[11px] text-slate-500">No matching prompts. Click "+ Add or manage prompts" below.</div>';
@@ -6106,8 +6464,9 @@
       const heading = document.getElementById('atPickerHeading');
       if (!pop || !listEl) return;
 
+      const hostCfg = getHostLabelConfig();
       if (heading) {
-        heading.innerHTML = 'Select Workbook (<span class="font-mono text-amber-300">@</span>)';
+        heading.innerHTML = `${escapeHtml(hostCfg.refHeading.replace(' (@)', ''))} (<span class="font-mono text-amber-300">@</span>)`;
       }
 
       // Ping any other open Excel instances for live snapshots right now
@@ -6120,6 +6479,20 @@
       loadSharedWorkbookBridge();
 
       const q = (filterQuery || '').trim().toLowerCase();
+      const directHostRefs = [];
+      if (appState.officeHost === 'Word') {
+        directHostRefs.push({ ref: '@ActiveDocument ', label: 'Active Word Document', badge: 'Current' });
+        directHostRefs.push({ ref: '@Selection ', label: 'Selected Text in Word', badge: 'Selection' });
+      } else if (appState.officeHost === 'PowerPoint') {
+        directHostRefs.push({ ref: '@ActivePresentation ', label: 'Active Presentation', badge: 'Current' });
+        directHostRefs.push({ ref: '@CurrentSlide ', label: 'Current Slide', badge: 'Slide' });
+      } else if (appState.officeHost === 'Outlook') {
+        directHostRefs.push({ ref: '@CurrentEmail ', label: 'Active Email / Draft', badge: 'Current' });
+      }
+      const filteredDirectRefs = directHostRefs.filter(item =>
+        !q || item.ref.toLowerCase().includes(q) || item.label.toLowerCase().includes(q)
+      );
+
       const workbookEntries = [];
 
       // 1. Current active Excel workbook (when inside Excel)
@@ -6149,14 +6522,21 @@
 
       const filtered = workbookEntries.filter(w => !q || w.name.toLowerCase().includes(q));
 
-      if (!filtered.length) {
+      if (!filteredDirectRefs.length && !filtered.length) {
         listEl.innerHTML = `
           <div class="p-2 text-[11px] text-slate-400 leading-relaxed">
             No active Excel workbooks detected. Open <strong>Assistant</strong> inside your other Excel workbook to sync it live, or click <strong>📎</strong> to attach a file.
           </div>
         `;
       } else {
-        listEl.innerHTML = filtered.map((w, idx) => `
+        const directHtml = filteredDirectRefs.map(item => `
+          <button type="button" data-pick-direct-ref="${escapeHtml(item.ref)}" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-obsidian-800 flex items-center justify-between gap-2 text-xs text-slate-200 transition">
+            <span class="truncate">${escapeHtml(item.label)}</span>
+            <span class="text-[9px] px-1.5 py-0.5 rounded bg-obsidian-950 border text-emerald-300 border-emerald-500/40 shrink-0">${escapeHtml(item.badge)}</span>
+          </button>
+        `).join('');
+
+        const wbHtml = filtered.map((w, idx) => `
           <button type="button" data-pick-wb-idx="${idx}" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-obsidian-800 flex items-center justify-between gap-2 text-xs text-slate-200 transition">
             <span class="truncate">${escapeHtml(w.name)}</span>
             <span class="flex items-center gap-1 shrink-0">
@@ -6171,6 +6551,15 @@
             </span>
           </button>
         `).join('');
+
+        listEl.innerHTML = directHtml + wbHtml;
+
+        listEl.querySelectorAll('[data-pick-direct-ref]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            insertAtReferenceIntoPrompt(btn.getAttribute('data-pick-direct-ref'));
+          });
+        });
 
         listEl.querySelectorAll('[data-pick-wb-idx]').forEach(btn => {
           btn.addEventListener('click', (e) => {
@@ -6569,6 +6958,58 @@
         parts: finalUserPartsForStage2
       });
 
+      const buildModelGenConfig = (targetModelId, routerDecision) => {
+        const isThinkingModel = /argon|carbon|hydrogen|neon|pro|3\.|4\./i.test(targetModelId);
+        const headerThinkEl = document.getElementById('headerThinkingCapSelect');
+        const thinkSel = document.getElementById('thinkingBudgetSelect');
+        const configuredThinkBudget = routerDecision
+          ? Number(routerDecision.thinkingBudget)
+          : (headerThinkEl
+              ? Number(headerThinkEl.value)
+              : (thinkSel ? Number(thinkSel.value) : Number(appState.pricing.thinkingBudget ?? 0)));
+        const cfg = { temperature: isThinkingModel ? 0.7 : 0.2 };
+        if (isThinkingModel && Number.isFinite(configuredThinkBudget) && configuredThinkBudget >= 0) {
+          cfg.thinkingConfig = configuredThinkBudget > 0
+            ? { thinkingBudget: configuredThinkBudget, includeThoughts: true }
+            : { thinkingBudget: 0 };
+        }
+        return cfg;
+      };
+
+      const buildHostSystemInstruction = () => ({
+        parts: [
+          {
+            text:
+              `You are a formal, token-frugal Microsoft ${appState.officeHost === 'Preview' ? 'Office' : appState.officeHost} Assistant operating inside an Office.js Task Pane.\n` +
+              (appState.officeHost === 'Word'
+                ? 'MICROSOFT WORD OPERATING RULES:\n' +
+                  '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to change a specific clause, date, name, amount, or sentence in an existing document, ALWAYS use `word_find_and_replace` in-place. NEVER delete or rewrite the whole document unless explicitly asked.\n' +
+                  '2. WRITE NEW DOCUMENTS CLEANLY: For brand-new resolutions, letters, or reports, use `word_insert_formatted_html` with clean inline CSS (centered bold headings, justified body, crisp spacing).\n' +
+                  '3. PULLING DATA FROM @workbook[sheetname] & ATTACHED FILES: Call `read_external_workbook(workbookName, sheetName)` for Excel data; read any attached PDF/Word/Image/Text files directly from the conversation.\n' +
+                  '4. CONTEXT-AWARE IMAGES: When asked to add an image, illustration, or diagram to a report, FIRST read the surrounding section via `word_read_document`, then call `generate_and_insert_image` with a prompt tailored to that exact paragraph context and `placement="AfterParagraph"` + `targetParagraphText` so it lands right beneath the relevant paragraph.\n' +
+                  '5. HANDLE AMBIGUITY INTERACTIVELY: If key details are ambiguous or missing, call `ask_user_clarification` with clear options.'
+                : appState.officeHost === 'PowerPoint'
+                ? 'MICROSOFT POWERPOINT OPERATING RULES:\n' +
+                  '1. SURGICAL EDITS: Always read slides first with `ppt_read_presentation`, then edit specific shapes on existing slides via `ppt_update_slide`, insert at cursor via `ppt_insert_text_on_slide`, or add new slides via `ppt_add_slide`.\n' +
+                  '2. CONTEXT-AWARE SLIDE IMAGES: When asked to generate or add an image/visual for a slide, FIRST call `ppt_read_presentation` to read that slide\'s exact title and bullets, then call `generate_and_insert_image` with a clean executive visual prompt (`aspectRatio="16:9"` or `"4:3"`) and `placement="ActiveSlide"` (or `"NewSlide"` if creating a new slide).\n' +
+                  '3. Call `ask_user_clarification` when slide structure or content choices are ambiguous.'
+                : appState.officeHost === 'Outlook'
+                ? 'MICROSOFT OUTLOOK OPERATING RULES:\n' +
+                  '1. ALWAYS READ FIRST: Call `outlook_read_email` first to inspect `mode` ("Compose" vs "Read") and the existing email/draft text.\n' +
+                  '2. SURGICAL DRAFT EDITS (Compose Mode): When the user asks to tweak, fix, or update part of an existing draft (dates, tone, numbers, a paragraph, or subject), ALWAYS call `outlook_patch_draft_text` with exact find/replace edits. NEVER prepend a second copy of the draft!\n' +
+                  '3. FULL DRAFT WRITE (Compose Mode): Use `outlook_update_draft(mode="ReplaceDraftBody")` ONLY when writing a fresh draft or completely rewriting an email — it cleanly replaces your draft while preserving any quoted reply thread below.\n' +
+                  '4. REPLYING FROM READ MODE: When `mode` is "Read", call `outlook_open_reply(bodyText, replyAll)` to open a native pre-filled Outlook Reply / Reply-All window.\n' +
+                  '5. HANDLE AMBIGUITY: Call `ask_user_clarification` if tone or direction is unclear.'
+                : 'EXCEL OPERATING RULES:\n' +
+                  '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to fix or change a specific formula, cell, header, or comment, update ONLY those exact target cells using `write_excel_range_or_formula` or `batch_write_excel_ranges`. NEVER delete/recreate the worksheet or rewrite unchanged rows.\n' +
+                  '2. @workbook[sheetname] & ATTACHED FILES: For another open/attached workbook call `read_external_workbook(workbookName, sheetName)`; for the current workbook call `read_excel_range(sheetName, rangeAddress)`. Otherwise call `audit_workbook` (includeAllSheetsData: false) once. Any attached PDF/Word/Image/Text files are provided directly in the conversation.\n' +
+                  '3. BATCH READS & WRITES: When reviewing multiple sheets, call `read_multiple_sheets_compact(sheetNames=[...])` in ONE turn, never re-read sheets already in context, and write any new output sheet in 1 call (using `=HYPERLINK("#\x27SheetName\x27!A1","SheetName!A1")` for cell links).\n' +
+                  '4. LOCAL ITC RECONCILIATION: For GST ITC Books (+) vs GSTR-2B (-), call `reconcile_itc_books_vs_2b` directly.\n' +
+                  '5. COMPACT SCRIPT OUTPUTS & CLEAR CONCLUSION: Never dump giant raw arrays from `execute_custom_officejs`; finish with a concise executive summary in chat.')
+          }
+        ]
+      });
+
       try {
         while (turn < MAX_AGENT_TURNS) {
           turn++;
@@ -6585,57 +7026,10 @@
             modelBadgeSub
           );
 
-          const isThinkingModel = /argon|carbon|hydrogen|neon|pro|3\.|4\./i.test(modelId);
-          const headerThinkEl = document.getElementById('headerThinkingCapSelect');
-          const thinkSel = document.getElementById('thinkingBudgetSelect');
-          const configuredThinkBudget = autoRouterDecision
-            ? Number(autoRouterDecision.thinkingBudget)
-            : (headerThinkEl
-                ? Number(headerThinkEl.value)
-                : (thinkSel ? Number(thinkSel.value) : Number(appState.pricing.thinkingBudget ?? 0)));
-          const genConfig = {
-            temperature: isThinkingModel ? 0.7 : 0.2
-          };
-          if (isThinkingModel && Number.isFinite(configuredThinkBudget) && configuredThinkBudget >= 0) {
-            genConfig.thinkingConfig = configuredThinkBudget > 0
-              ? { thinkingBudget: configuredThinkBudget, includeThoughts: true }
-              : { thinkingBudget: 0 };
-          }
+          const genConfig = buildModelGenConfig(modelId, autoRouterDecision);
 
           const payload = {
-            systemInstruction: {
-              parts: [
-                {
-                  text:
-                    `You are a formal, token-frugal Microsoft ${appState.officeHost === 'Preview' ? 'Office' : appState.officeHost} Assistant operating inside an Office.js Task Pane.\n` +
-                    (appState.officeHost === 'Word'
-                      ? 'MICROSOFT WORD OPERATING RULES:\n' +
-                        '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to change a specific clause, date, name, amount, or sentence in an existing document, ALWAYS use `word_find_and_replace` in-place. NEVER delete or rewrite the whole document unless explicitly asked.\n' +
-                        '2. WRITE NEW DOCUMENTS CLEANLY: For brand-new resolutions, letters, or reports, use `word_insert_formatted_html` with clean inline CSS (centered bold headings, justified body, crisp spacing).\n' +
-                        '3. PULLING DATA FROM @workbook[sheetname] & ATTACHED FILES: Call `read_external_workbook(workbookName, sheetName)` for Excel data; read any attached PDF/Word/Image/Text files directly from the conversation.\n' +
-                        '4. CONTEXT-AWARE IMAGES: When asked to add an image, illustration, or diagram to a report, FIRST read the surrounding section via `word_read_document`, then call `generate_and_insert_image` with a prompt tailored to that exact paragraph context and `placement="AfterParagraph"` + `targetParagraphText` so it lands right beneath the relevant paragraph.\n' +
-                        '5. HANDLE AMBIGUITY INTERACTIVELY: If key details are ambiguous or missing, call `ask_user_clarification` with clear options.'
-                      : appState.officeHost === 'PowerPoint'
-                      ? 'MICROSOFT POWERPOINT OPERATING RULES:\n' +
-                        '1. SURGICAL EDITS: Update only the specific slide or text requested via `ppt_read_presentation`, `ppt_insert_text_on_slide`, or `ppt_add_slide`.\n' +
-                        '2. CONTEXT-AWARE SLIDE IMAGES: When asked to generate or add an image/visual for a slide, FIRST call `ppt_read_presentation` to read that slide\'s exact title and bullets, then call `generate_and_insert_image` with a clean executive visual prompt (`aspectRatio="16:9"` or `"4:3"`) and `placement="ActiveSlide"` (or `"NewSlide"` if creating a new slide).\n' +
-                        '3. Call `ask_user_clarification` when slide structure or content choices are ambiguous.'
-                      : appState.officeHost === 'Outlook'
-                      ? 'MICROSOFT OUTLOOK OPERATING RULES:\n' +
-                        '1. ALWAYS READ FIRST: Call `outlook_read_email` first to inspect `mode` ("Compose" vs "Read") and the existing email/draft text.\n' +
-                        '2. SURGICAL DRAFT EDITS (Compose Mode): When the user asks to tweak, fix, or update part of an existing draft (dates, tone, numbers, a paragraph, or subject), ALWAYS call `outlook_patch_draft_text` with exact find/replace edits. NEVER prepend a second copy of the draft!\n' +
-                        '3. FULL DRAFT WRITE (Compose Mode): Use `outlook_update_draft(mode="ReplaceDraftBody")` ONLY when writing a fresh draft or completely rewriting an email — it cleanly replaces your draft while preserving any quoted reply thread below.\n' +
-                        '4. REPLYING FROM READ MODE: When `mode` is "Read", call `outlook_open_reply(bodyText, replyAll)` to open a native pre-filled Outlook Reply / Reply-All window.\n' +
-                        '5. HANDLE AMBIGUITY: Call `ask_user_clarification` if tone or direction is unclear.'
-                      : 'EXCEL OPERATING RULES:\n' +
-                        '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to fix or change a specific formula, cell, header, or comment, update ONLY those exact target cells using `write_excel_range_or_formula` or `batch_write_excel_ranges`. NEVER delete/recreate the worksheet or rewrite unchanged rows.\n' +
-                        '2. @workbook[sheetname] & ATTACHED FILES: For another open/attached workbook call `read_external_workbook(workbookName, sheetName)`; for the current workbook call `read_excel_range(sheetName, rangeAddress)`. Otherwise call `audit_workbook` (includeAllSheetsData: false) once. Any attached PDF/Word/Image/Text files are provided directly in the conversation.\n' +
-                        '3. BATCH READS & WRITES: When reviewing multiple sheets, call `read_multiple_sheets_compact(sheetNames=[...])` in ONE turn, never re-read sheets already in context, and write any new output sheet in 1 call (using `=HYPERLINK("#\x27SheetName\x27!A1","SheetName!A1")` for cell links).\n' +
-                        '4. LOCAL ITC RECONCILIATION: For GST ITC Books (+) vs GSTR-2B (-), call `reconcile_itc_books_vs_2b` directly.\n' +
-                        '5. COMPACT SCRIPT OUTPUTS & CLEAR CONCLUSION: Never dump giant raw arrays from `execute_custom_officejs`; finish with a concise executive summary in chat.')
-                }
-              ]
-            },
+            systemInstruction: buildHostSystemInstruction(),
             contents: appState.conversationHistory,
             tools: activeHostTools,
             generationConfig: genConfig
@@ -6767,12 +7161,22 @@
                   fc.args?.options,
                   appState.abortController.signal
                 );
+                if (appState.abortController.signal.aborted) {
+                  const abortErr = new Error('Aborted');
+                  abortErr.name = 'AbortError';
+                  throw abortErr;
+                }
               } else {
                 const needConfirm = appState.confirmEdits !== false && !appState.sessionAutoApproveEdits && MUTATING_EXCEL_TOOLS.has(fc.name);
                 let allowed = true;
                 if (needConfirm) {
                   updateThinkingPhase('Awaiting edit approval...', describePlannedEdit(fc));
                   allowed = await requestEditPermissionInChat(fc, appState.abortController.signal);
+                  if (appState.abortController.signal.aborted) {
+                    const abortErr = new Error('Aborted');
+                    abortErr.name = 'AbortError';
+                    throw abortErr;
+                  }
                 }
                 if (!allowed) {
                   toolResult = {
@@ -6785,12 +7189,13 @@
                 }
               }
             } catch (toolErr) {
+              if (toolErr && toolErr.name === 'AbortError') throw toolErr;
               toolResult = { error: toolErr.message };
             }
 
             appendLogCard({
               role: 'tool',
-              title: isWebTool ? 'Web Lookup' : 'Spreadsheet Action',
+              title: isWebTool ? 'Web Lookup' : getHostLabelConfig().actionLabel,
               isCollapsibleTool: true,
               toolSummary: `${fc.name}(${String(rawTarget).slice(0, 42)}) — ${costBadge}`,
               bodyHtml: `<div><strong>Args:</strong> ${escapeHtml(JSON.stringify(fc.args || {}))}</div><div><strong>Result:</strong> ${escapeHtml(JSON.stringify(toolResult))}</div>`
@@ -6830,9 +7235,11 @@
           }
 
           const finalPayload = {
+            systemInstruction: buildHostSystemInstruction(),
             contents: synthContents,
             tools: activeHostTools,
-            toolConfig: { functionCallingConfig: { mode: 'NONE' } }
+            toolConfig: { functionCallingConfig: { mode: 'NONE' } },
+            generationConfig: buildModelGenConfig(modelId, autoRouterDecision)
           };
           const { data, usedModelId } = await fetchGeminiWithResilience({
             apiKey,
@@ -6904,6 +7311,41 @@
     }
 
     async function runDeterministicSimulationAgent(userPrompt = '') {
+      const host = appState.officeHost || 'Preview';
+      if (host === 'Word' || host === 'PowerPoint' || host === 'Outlook') {
+        const readToolName = host === 'Word'
+          ? 'word_read_document'
+          : host === 'PowerPoint'
+          ? 'ppt_read_presentation'
+          : 'outlook_read_email';
+        let previewRes = {};
+        try {
+          previewRes = await executeExcelTool({ name: readToolName, args: {} });
+        } catch (err) {
+          previewRes = { status: 'error', message: err.message };
+        }
+        appendLogCard({
+          role: 'tool',
+          title: `${host.toUpperCase()} // ${readToolName}`,
+          isCollapsibleTool: true,
+          toolSummary: `${readToolName}() — Local Preview`,
+          bodyHtml: escapeHtml(JSON.stringify(previewRes))
+        });
+        const noticeMsg =
+          `Connected to Microsoft ${host} (no Gemini API key configured yet).\n` +
+          `• Read your active ${host === 'Outlook' ? 'email/draft' : host === 'PowerPoint' ? 'presentation' : 'document'} locally above.\n` +
+          `• Open Settings (⚙️) and enter your Gemini API Key to run live AI drafting, reviews, and edits.`;
+        appendLogCard({
+          role: 'model',
+          title: `${host} Preview Ready`,
+          bodyHtml: escapeHtml(noticeMsg),
+          rawText: noticeMsg,
+          badgeText: 'API Key Needed',
+          badgeColor: 'text-amber-300'
+        });
+        return;
+      }
+
       const wantsPivot = /pivot/i.test(userPrompt);
 
       if (wantsPivot) {
@@ -7522,6 +7964,14 @@
           hostBadge.className = 'text-[9px] font-medium px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-500/40 shrink-0';
         }
       }
+      const hostCfg = getHostLabelConfig();
+      const undoBtn = document.getElementById('undoLastAiBtn');
+      if (undoBtn) undoBtn.title = hostCfg.undoTitle;
+      const atBtn = document.getElementById('atSheetTriggerBtn');
+      if (atBtn) atBtn.title = hostCfg.refTitle;
+      const selBtn = document.getElementById('insertSelectionBtn');
+      if (selBtn) selBtn.title = hostCfg.selTitle;
+      renderSlashMenu('');
       layoutResponsiveToolbars();
     }
 
