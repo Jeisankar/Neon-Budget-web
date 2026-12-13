@@ -27,6 +27,13 @@ function parseAllowedClientIds() {
     .filter(Boolean);
 }
 
+function matchesProjectClient(candidate, allowedProjects) {
+  if (!candidate || !candidate.endsWith('.apps.googleusercontent.com')) return false;
+  const dashIdx = candidate.indexOf('-');
+  if (dashIdx <= 0) return false;
+  return allowedProjects.has(candidate.slice(0, dashIdx));
+}
+
 async function verifyGoogleToken(token, explicitType) {
   const cleanToken = (token || '').trim();
   if (!cleanToken) {
@@ -46,8 +53,21 @@ async function verifyGoogleToken(token, explicitType) {
   }
 
   const info = await googleRes.json();
-  const email = (info.email || '').trim().toLowerCase();
-  const emailVerified = info.email_verified === true || info.email_verified === 'true';
+  let email = (info.email || '').trim().toLowerCase();
+  let emailVerified = info.email_verified === true || info.email_verified === 'true';
+
+  if (!useIdToken && (!email || !emailVerified)) {
+    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${cleanToken}` },
+    });
+    if (userInfoRes.ok) {
+      const profile = await userInfoRes.json();
+      email = (profile.email || email || '').trim().toLowerCase();
+      if (profile.email_verified === true || profile.email_verified === 'true') {
+        emailVerified = true;
+      }
+    }
+  }
 
   if (!email || !emailVerified) {
     return { ok: false, status: 401, error: 'Verified Google account email is required.' };
@@ -55,10 +75,21 @@ async function verifyGoogleToken(token, explicitType) {
 
   const allowedClients = parseAllowedClientIds();
   if (allowedClients.length > 0) {
+    const allowedProjects = new Set(
+      allowedClients
+        .map((id) => {
+          const dashIdx = id.indexOf('-');
+          return dashIdx > 0 ? id.slice(0, dashIdx) : '';
+        })
+        .filter((p) => /^\d+$/.test(p))
+    );
     const tokenAudience = (info.aud || '').trim();
     const authorizedParty = (info.azp || '').trim();
     const matchesAllowedClient =
-      allowedClients.includes(tokenAudience) || allowedClients.includes(authorizedParty);
+      allowedClients.includes(tokenAudience) ||
+      allowedClients.includes(authorizedParty) ||
+      matchesProjectClient(tokenAudience, allowedProjects) ||
+      matchesProjectClient(authorizedParty, allowedProjects);
     if (!matchesAllowedClient) {
       return { ok: false, status: 403, error: 'Token was not issued for Neon Budget.' };
     }
