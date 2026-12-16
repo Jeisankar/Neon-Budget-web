@@ -1241,6 +1241,7 @@
       currentSessionId: 'sess_' + Date.now(),
       currentSessionTitle: 'New Workbook Audit',
       conversationHistory: [],
+      sessionUnlockedTools: new Set(),
       renderedCards: [],
       savedSessions: safeStorageGet(STORAGE_KEYS.CHAT_SESSIONS, []),
       lastUserPrompt: '',
@@ -1254,18 +1255,27 @@
     function buildCompactSheetRowsRepresentation(values, formulas, maxRows = 100, startRowNum = 1, startColIdx = 0) {
       if (!Array.isArray(values) || values.length === 0) return [];
       const compactLines = [];
+      const formatCompactNum = (v) => {
+        if (typeof v !== 'number' || !Number.isFinite(v)) return v;
+        if (Number.isInteger(v)) return v;
+        const s = String(v);
+        const dotIdx = s.indexOf('.');
+        // Trim IEEE-754 float tails (>5 fractional digits) only for LLM display to save tokens
+        return (dotIdx >= 0 && s.length - dotIdx - 1 > 5) ? Number(v.toFixed(4)) : v;
+      };
       for (let r = 0; r < values.length && compactLines.length < maxRows; r++) {
         const vRow = values[r] || [];
         const fRow = (formulas && formulas[r]) || [];
         const parts = [];
         for (let c = 0; c < vRow.length; c++) {
-          const val = vRow[c];
+          const val = formatCompactNum(vRow[c]);
           const form = fRow[c];
           const hasVal = val !== '' && val !== null && val !== undefined;
           const hasForm = typeof form === 'string' && form.startsWith('=');
           if (hasVal || hasForm) {
             const coord = `${indexToColLetter(startColIdx + c)}${startRowNum + r}`;
-            const cleanVal = String(val ?? '').replace(/\s+/g, ' ').trim();
+            let cleanVal = String(val ?? '').replace(/\s+/g, ' ').trim();
+            if (cleanVal.length > 115) cleanVal = cleanVal.slice(0, 112) + '…';
             parts.push(hasForm && form !== cleanVal ? `${coord}:${cleanVal}[${form}]` : `${coord}:${cleanVal}`);
           }
         }
@@ -1277,26 +1287,25 @@
     }
 
     // Hard safety cap on EVERY tool result so no script or range read can dump 20K–89K tokens into the LLM prompt!
-    function capToolResultSize(toolName, result, maxChars = 4200) {
+    function capToolResultSize(toolName, result, maxChars = 3600) {
       try {
         const serialized = JSON.stringify(result);
         if (!serialized || serialized.length <= maxChars) return result;
-        const preview = serialized.slice(0, maxChars - 350);
+        const preview = serialized.slice(0, maxChars - 320);
         return {
           status: (result && result.status) || 'truncated_to_save_tokens',
           tool: toolName,
           originalChars: serialized.length,
           estimatedTokensSaved: Math.round((serialized.length - maxChars) / 4),
           truncatedPreview: preview + '... [TRUNCATED]',
-          tokenSaverInstruction: `Output exceeded ${maxChars.toLocaleString('en-IN')} chars and was capped to prevent token leakage. Perform filtering, aggregation, and sheet writes locally inside Excel JS and return compact summaries.`
+          tokenSaverInstruction: `Output exceeded ${maxChars.toLocaleString('en-IN')} chars and was capped. Filter/aggregate inside Excel JS and return compact counts only.`
         };
       } catch (err) {
-        return { status: 'completed', note: String(result).slice(0, 1000) };
+        return { status: 'completed', note: String(result).slice(0, 800) };
       }
     }
 
-    // Sliding-window pruner: runs mid-loop when tool payloads exceed budget (keepLastToolTurns=2)
-    // and after completion (keepLastToolTurns=0) so bulky JSON payloads & old thoughts never snowball!
+    // Sliding-window pruner: keeps active multi-step tool loop immutable until heavy, and folds finished exchanges!
     function estimateConversationToolChars() {
       let total = 0;
       for (const turn of appState.conversationHistory) {
@@ -1308,6 +1317,118 @@
         }
       }
       return total;
+    }
+
+    function buildCompactExchangeToolFacts(exchangeTurns) {
+      const factList = [];
+      for (const t of exchangeTurns) {
+        if (!Array.isArray(t.parts)) continue;
+        for (const p of t.parts) {
+          if (!p.functionResponse || !p.functionResponse.response) continue;
+          const res = p.functionResponse.response.result || {};
+          const name = p.functionResponse.name || 'tool';
+          const bits = [];
+          const tgt = res.sheetName || res.activeWorksheet || res.workbookName || '';
+          const rng = res.address || res.usedRangeAddress || res.tableRange || res.columnUpdated || '';
+          if (tgt || rng) bits.push([tgt, rng].filter(Boolean).join('!'));
+          if (res.headerRowDetected) bits.push(`hdrRow=${res.headerRowDetected}`);
+          if (Array.isArray(res.columnsUpdated) && res.columnsUpdated.length) bits.push(`cols=${res.columnsUpdated.join(',')}`);
+          if (res.dimensions || res.dimensionsWritten) bits.push(`dim=${res.dimensions || res.dimensionsWritten}`);
+          if (res.summary && typeof res.summary === 'object') {
+            const sTxt = JSON.stringify(res.summary);
+            if (sTxt.length <= 220) bits.push(sTxt);
+          } else if (res.rowsUpdated || res.rowsWritten) {
+            bits.push(`rows=${res.rowsUpdated || res.rowsWritten}`);
+          } else if (res.status) {
+            bits.push(res.status);
+          }
+          factList.push(`${name}(${bits.join('; ').slice(0, 220)})`);
+        }
+      }
+      return factList.join(' | ').slice(0, 650);
+    }
+
+    function enforceConversationBudget(maxHistoryChars = 9500) {
+      const hist = appState.conversationHistory;
+      if (!Array.isArray(hist) || hist.length <= 2) return;
+      // Keep newest 2 exchanges (4 turns) richer; compact older completed model summaries
+      const olderLimit = Math.max(0, hist.length - 4);
+      for (let i = 0; i < olderLimit; i++) {
+        const t = hist[i];
+        if (t && t.role === 'model' && Array.isArray(t.parts)) {
+          t.parts = t.parts
+            .filter(p => !p.thought && !p.functionCall)
+            .map(p => (typeof p.text === 'string' && p.text.length > 480) ? { text: p.text.slice(0, 460) + '…' } : p);
+          if (t.parts.length === 0) t.parts = [{ text: '[Completed earlier turn]' }];
+        }
+      }
+      // Hard ceiling: drop oldest user+model exchange pairs if total serialized chars exceed budget
+      try {
+        while (hist.length > 4 && JSON.stringify(hist).length > maxHistoryChars) {
+          // Only drop clean folded user -> model text pairs from front to keep turn alignment valid
+          if (hist[0] && hist[0].role === 'user' && hist[1] && hist[1].role === 'model'
+              && !(hist[1].parts || []).some(p => p.functionCall)) {
+            hist.splice(0, 2);
+          } else {
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    function foldCompletedExchangeInHistory(turnStartIdx) {
+      const shouldPrune = document.getElementById('pruneHistoryTokensCheckbox')
+        ? document.getElementById('pruneHistoryTokensCheckbox').checked
+        : true;
+      if (!shouldPrune) return;
+      const hist = appState.conversationHistory;
+      if (!Array.isArray(hist) || turnStartIdx < 0 || turnStartIdx >= hist.length) return;
+
+      const slice = hist.slice(turnStartIdx);
+      const userFirst = slice[0];
+      const modelLast = slice[slice.length - 1];
+      if (!userFirst || userFirst.role !== 'user' || !modelLast || modelLast.role !== 'model') {
+        pruneHeavyToolDumpsInHistory(0);
+        return;
+      }
+
+      // Clean binary inlineData and oversized raw uploaded file dumps from the user turn
+      const cleanedUserParts = (userFirst.parts || []).map((p) => {
+        if (p.inlineData && p.inlineData.data) {
+          return { text: `[Attached ${p.inlineData.mimeType || 'file'} processed]` };
+        }
+        if (typeof p.text === 'string' && p.text.includes('--- BEGIN FILE ---') && p.text.length > 900) {
+          const nameLine = p.text.split('\n')[0] || '[Uploaded file processed]';
+          return { text: `${nameLine} (digested in reply below)` };
+        }
+        return p;
+      });
+
+      const finalText = (modelLast.parts || [])
+        .filter(p => !p.thought && typeof p.text === 'string' && p.text.trim())
+        .map(p => p.text.trim())
+        .join('\n\n');
+
+      // Always strip dead tool code, row dumps, and thought signatures from the completed exchange!
+      if (slice.length > 2) {
+        const compactFacts = buildCompactExchangeToolFacts(slice);
+        const keptAnswer = finalText.length > 1400 ? (finalText.slice(0, 1380) + '…') : finalText;
+        const foldedModelText = compactFacts
+          ? `[Tools: ${compactFacts}]\n${keptAnswer}`.trim()
+          : (keptAnswer || 'Completed.');
+        hist.splice(
+          turnStartIdx,
+          slice.length,
+          { role: 'user', parts: cleanedUserParts },
+          { role: 'model', parts: [{ text: foldedModelText }] }
+        );
+      } else {
+        userFirst.parts = cleanedUserParts;
+        const textOnlyParts = (modelLast.parts || []).filter(p => !p.thought).map(p => ({ text: p.text || '' }));
+        modelLast.parts = textOnlyParts.length ? textOnlyParts : [{ text: finalText || 'Done.' }];
+      }
+
+      enforceConversationBudget(9500);
     }
 
     function pruneHeavyToolDumpsInHistory(keepLastToolTurns = 0) {
@@ -1326,20 +1447,33 @@
       const cutoffCount = Math.max(0, toolTurnIndices.length - keepLastToolTurns);
       const indicesToPrune = new Set(toolTurnIndices.slice(0, cutoffCount));
 
-      // After a prompt completes, strip binary inlineData and verbose internal thought text parts
+      // Strip binary inlineData & verbose thinking parts + truncate huge old JS bodies
       if (keepLastToolTurns === 0) {
         for (let i = 0; i < appState.conversationHistory.length; i++) {
           const turn = appState.conversationHistory[i];
           if (turn.role === 'user' && Array.isArray(turn.parts)) {
             turn.parts = turn.parts.map(p => {
               if (p.inlineData && p.inlineData.data) {
-                const mime = p.inlineData.mimeType || 'file';
-                return { text: `[Attached ${mime} file already processed in this turn — binary pruned to save tokens]` };
+                return { text: `[Attached ${p.inlineData.mimeType || 'file'} processed]` };
               }
               return p;
             });
           } else if (turn.role === 'model' && Array.isArray(turn.parts)) {
-            const nonThoughtParts = turn.parts.filter(p => !p.thought);
+            const nonThoughtParts = turn.parts.filter(p => !p.thought).map(p => {
+              if (p.functionCall && p.functionCall.args && typeof p.functionCall.args.asyncFunctionBody === 'string'
+                  && p.functionCall.args.asyncFunctionBody.length > 260) {
+                return {
+                  functionCall: {
+                    name: p.functionCall.name,
+                    args: {
+                      description: p.functionCall.args.description || 'executed',
+                      asyncFunctionBody: '[omitted earlier JS script]'
+                    }
+                  }
+                };
+              }
+              return p;
+            });
             if (nonThoughtParts.length > 0) {
               turn.parts = nonThoughtParts;
             }
@@ -1353,14 +1487,13 @@
           if (p.functionResponse && p.functionResponse.response && p.functionResponse.response.result) {
             const res = p.functionResponse.response.result;
             const serialized = JSON.stringify(res);
-            const threshold = keepLastToolTurns > 0 ? 1200 : 600;
+            const threshold = keepLastToolTurns > 0 ? 1000 : 450;
             if (serialized.length > threshold) {
               p.functionResponse.response.result = {
-                status: res.status || 'completed_and_pruned_to_save_tokens',
+                status: res.status || 'pruned',
                 sheetName: res.sheetName || res.activeWorksheet || 'ActiveSheet',
                 address: res.address || res.usedRangeAddress || 'range',
-                summary: res.summary || res.description || undefined,
-                note: 'Prior step payload pruned from prompt context to prevent token snowballing.'
+                summary: res.summary || res.description || undefined
               };
             }
           }
@@ -2298,63 +2431,44 @@
         functionDeclarations: [
           {
             name: 'ask_user_clarification',
-            description: 'Pauses the workflow cleanly and asks the user a clarifying question inline in chat when there is any ambiguity (such as column mapping, matching tolerance, target sheet, or business logic). Always provide 2 to 4 clear options; the UI automatically adds an "Other" option so the user can enter their own instruction.',
+            description: 'Pauses and asks a clarifying question with 2-4 clickable options (+ automatic "Other") when ambiguous.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                question: {
-                  type: 'STRING',
-                  description: 'Clear, formal question explaining the ambiguity.'
-                },
-                options: {
-                  type: 'ARRAY',
-                  items: { type: 'STRING' },
-                  description: '2 to 4 concise options for the user to choose from.'
-                }
+                question: { type: 'STRING', description: 'Short clear question.' },
+                options: { type: 'ARRAY', items: { type: 'STRING' }, description: '2-4 concise options.' }
               },
               required: ['question', 'options']
             }
           },
           {
             name: 'audit_workbook',
-            description: 'Audits the active worksheet in one token-frugal pass: returns the active worksheet\'s non-empty rows and cell coordinates, plus ONLY the tab names of other worksheets (to save tokens). Set includeAllSheetsData=true ONLY if the user explicitly asks to inspect all tabs.',
+            description: 'Reads active sheet compact rows + other sheet tab names. Set includeAllSheetsData=true ONLY if explicitly asked.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                includeAllSheetsData: {
-                  type: 'BOOLEAN',
-                  description: 'Default false (reads ONLY the active sheet to minimize token cost). Set true ONLY when the user explicitly asks to read all worksheets.'
-                }
+                includeAllSheetsData: { type: 'BOOLEAN', description: 'Default false.' }
               }
             }
           },
           {
             name: 'batch_write_excel_ranges',
-            description: 'Writes multiple cell ranges or checklist entries across one or more worksheets in a single atomic batch call (ideal for filling checklists, audit schedules, or multi-cell updates in 1 step).',
+            description: 'Writes multiple target cell/range updates across worksheets in 1 batch call.',
             parameters: {
               type: 'OBJECT',
               properties: {
                 writes: {
                   type: 'ARRAY',
-                  description: 'List of range write operations to execute in one batch.',
+                  description: 'Batch write operations.',
                   items: {
                     type: 'OBJECT',
                     properties: {
-                      sheetName: {
-                        type: 'STRING',
-                        description: 'Optional worksheet name (defaults to active sheet).'
-                      },
-                      rangeAddress: {
-                        type: 'STRING',
-                        description: 'Target A1 cell or range address (e.g. "C5", "D10:D15", or "Sheet2!B4").'
-                      },
+                      sheetName: { type: 'STRING', description: 'Defaults to active sheet.' },
+                      rangeAddress: { type: 'STRING', description: 'Target A1 range (e.g. "C5", "Sheet2!B4").' },
                       valuesOrFormulas: {
                         type: 'ARRAY',
-                        description: '2D array of values or formulas starting with "=" matching the rangeAddress.',
-                        items: {
-                          type: 'ARRAY',
-                          items: { type: 'STRING' }
-                        }
+                        description: '2D values/formulas (formulas start with "=").',
+                        items: { type: 'ARRAY', items: { type: 'STRING' } }
                       }
                     },
                     required: ['rangeAddress', 'valuesOrFormulas']
@@ -2489,171 +2603,82 @@
           },
           {
             name: 'read_multiple_sheets_compact',
-            description: 'Reads up to 10 worksheets in ONE single low-token call using compact pipe-delimited rows (with exact cell coordinates & formulas). ALWAYS prefer this over multiple execute_custom_officejs calls when reviewing multi-sheet financials!',
+            description: 'Reads up to 10 worksheets in 1 call as compact pipe-delimited rows with formulas.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                sheetNames: {
-                  type: 'ARRAY',
-                  items: { type: 'STRING' },
-                  description: 'List of worksheet names to read together (e.g., ["BS ", "P & L ", "Notes BS 2", "Ratio"]).'
-                },
-                maxRowsPerSheet: {
-                  type: 'NUMBER',
-                  description: 'Max non-empty rows per sheet (default 120, max 250).'
-                }
+                sheetNames: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Sheet names.' },
+                maxRowsPerSheet: { type: 'NUMBER', description: 'Default 120, max 250.' }
               },
               required: ['sheetNames']
             }
           },
           {
             name: 'read_excel_range',
-            description: 'Reads cell values and formulas from a specific A1-notation range (supports "SheetName!A1:L16" or separate sheetName parameter) on any worksheet in the active workbook.',
+            description: 'Reads values & formulas for a specific A1 range (e.g. "Sheet2!M7:P7").',
             parameters: {
               type: 'OBJECT',
               properties: {
-                rangeAddress: {
-                  type: 'STRING',
-                  description: 'A1 range reference such as "A1:F7", "Sheet2!A1:H20", or "B21:G65".'
-                },
-                sheetName: {
-                  type: 'STRING',
-                  description: 'Optional worksheet name. If omitted, uses sheet prefix in rangeAddress or active worksheet.'
-                }
+                rangeAddress: { type: 'STRING', description: 'A1 range reference.' },
+                sheetName: { type: 'STRING', description: 'Defaults to prefix or active sheet.' }
               },
               required: ['rangeAddress']
             }
           },
           {
             name: 'write_excel_range_or_formula',
-            description: 'Writes a 2D array of values or Excel formulas (starting with "=") directly into a target range in the active or specified Excel worksheet.',
+            description: 'Writes a 2D array of values or "=" formulas into target range.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                rangeAddress: {
-                  type: 'STRING',
-                  description: 'Target A1 range address matching the 2D array dimensions (e.g., "E2:E6", "Sheet2!C4:C10", or "N7:R12").'
-                },
+                rangeAddress: { type: 'STRING', description: 'Target A1 range.' },
                 valuesOrFormulas: {
                   type: 'ARRAY',
-                  description: '2D array (rows of columns) of strings or numbers. Formulas must begin with "=" (e.g. [["=D2-C2"], ["=D3-C3"]]).',
-                  items: {
-                    type: 'ARRAY',
-                    items: { type: 'STRING' }
-                  }
+                  description: '2D values/formulas (start formulas with "=").',
+                  items: { type: 'ARRAY', items: { type: 'STRING' } }
                 },
-                sheetName: {
-                  type: 'STRING',
-                  description: 'Optional target worksheet name. Defaults to sheet prefix in rangeAddress or active worksheet.'
-                }
+                sheetName: { type: 'STRING', description: 'Target sheet name.' }
               },
               required: ['rangeAddress', 'valuesOrFormulas']
             }
           },
           {
             name: 'create_pivot_table',
-            description: 'Creates a native interactive Excel PivotTable object from a source range, configures its Row/Column/Filter/Value fields, and optionally sets Tabular/Outline layout, Repeat All Item Labels, Subtotals, and Grand Totals.',
+            description: 'Creates PivotTable with Row/Column/Filter/Value fields, Tabular/Outline/Compact layout, repeatAllItemLabels, Subtotals & Grand Totals.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                pivotTableName: {
-                  type: 'STRING',
-                  description: 'Unique name for the new PivotTable (e.g., "HSN_Summary_Pivot" or "Audit_Summary_Pivot").'
-                },
-                sourceRangeAddress: {
-                  type: 'STRING',
-                  description: 'Source data A1 range including headers (e.g., "A1:L16" or "Sheet1!A1:F20").'
-                },
-                destinationCellAddress: {
-                  type: 'STRING',
-                  description: 'Top-left destination cell A1 address where the PivotTable will be placed (e.g., "A1" on a new sheet, or "N2" on the active sheet).'
-                },
-                destinationSheetName: {
-                  type: 'STRING',
-                  description: 'Optional worksheet name for placing the PivotTable. If the sheet does not exist, it will be created automatically!'
-                },
-                rowFields: {
-                  type: 'ARRAY',
-                  description: 'Exact column header names from the source range to add as Row Hierarchies (e.g., ["HSN", "Description", "UQC"]).',
-                  items: { type: 'STRING' }
-                },
-                columnFields: {
-                  type: 'ARRAY',
-                  description: 'Optional exact column header names from the source range to add as Column Hierarchies.',
-                  items: { type: 'STRING' }
-                },
-                valueFields: {
-                  type: 'ARRAY',
-                  description: 'Exact column header names from the source range to aggregate in Values / Data Hierarchies (e.g., ["Taxable Value", "IGST", "CGST", "SGST"]).',
-                  items: { type: 'STRING' }
-                },
-                filterFields: {
-                  type: 'ARRAY',
-                  description: 'Optional exact column header names to add as Report Filter Hierarchies.',
-                  items: { type: 'STRING' }
-                },
-                layoutType: {
-                  type: 'STRING',
-                  description: 'Optional PivotTable layout: "Tabular" (recommended for HSN/multi-column reports), "Outline", or "Compact". Automatically uses "Tabular" when repeatAllItemLabels=true.'
-                },
-                repeatAllItemLabels: {
-                  type: 'BOOLEAN',
-                  description: 'Set true to enable Repeat All Item Labels on all PivotTable fields (requires ExcelApi 1.13+; automatically applies Tabular layout if Compact).'
-                },
-                subtotalLocation: {
-                  type: 'STRING',
-                  description: 'Optional subtotal display: "Off", "AtBottom", or "AtTop".'
-                },
-                showRowGrandTotals: {
-                  type: 'BOOLEAN',
-                  description: 'Optional toggle for row grand totals.'
-                },
-                showColumnGrandTotals: {
-                  type: 'BOOLEAN',
-                  description: 'Optional toggle for column grand totals.'
-                }
+                pivotTableName: { type: 'STRING', description: 'Unique PivotTable name.' },
+                sourceRangeAddress: { type: 'STRING', description: 'Source data A1 range with headers.' },
+                destinationCellAddress: { type: 'STRING', description: 'Top-left target cell (e.g. "A1").' },
+                destinationSheetName: { type: 'STRING', description: 'Target sheet (auto-created if missing).' },
+                rowFields: { type: 'ARRAY', description: 'Row header names.', items: { type: 'STRING' } },
+                columnFields: { type: 'ARRAY', description: 'Column header names.', items: { type: 'STRING' } },
+                valueFields: { type: 'ARRAY', description: 'Value header names.', items: { type: 'STRING' } },
+                filterFields: { type: 'ARRAY', description: 'Filter header names.', items: { type: 'STRING' } },
+                layoutType: { type: 'STRING', description: '"Tabular", "Outline", or "Compact".' },
+                repeatAllItemLabels: { type: 'BOOLEAN', description: 'Repeat All Item Labels (ExcelApi 1.13+).' },
+                subtotalLocation: { type: 'STRING', description: '"Off", "AtBottom", or "AtTop".' },
+                showRowGrandTotals: { type: 'BOOLEAN', description: 'Row grand totals toggle.' },
+                showColumnGrandTotals: { type: 'BOOLEAN', description: 'Column grand totals toggle.' }
               },
               required: ['pivotTableName', 'sourceRangeAddress', 'destinationCellAddress', 'rowFields', 'valueFields']
             }
           },
           {
             name: 'configure_pivot_table',
-            description: 'Configures an existing Excel PivotTable layout: switches to Tabular/Outline/Compact form, enables or disables Repeat All Item Labels (repeatAllItemLabels), toggles Subtotals (Off/AtTop/AtBottom) and Grand Totals, or refreshes the PivotTable.',
+            description: 'Updates existing PivotTable layout (Tabular/Outline/Compact), repeatAllItemLabels, Subtotals, Grand Totals, or refresh.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                pivotTableName: {
-                  type: 'STRING',
-                  description: 'Optional PivotTable name. If omitted, automatically targets the PivotTable on the specified or active worksheet.'
-                },
-                sheetName: {
-                  type: 'STRING',
-                  description: 'Optional worksheet name containing the PivotTable (defaults to active worksheet).'
-                },
-                layoutType: {
-                  type: 'STRING',
-                  description: 'Layout form: "Tabular", "Outline", or "Compact".'
-                },
-                repeatAllItemLabels: {
-                  type: 'BOOLEAN',
-                  description: 'Set true to turn on Repeat All Item Labels (uses Excel.PivotLayout.repeatAllItemLabels(true) and ensures Tabular/Outline layout).'
-                },
-                subtotalLocation: {
-                  type: 'STRING',
-                  description: 'Subtotal setting: "Off", "AtBottom", or "AtTop".'
-                },
-                showRowGrandTotals: {
-                  type: 'BOOLEAN',
-                  description: 'Whether to show row grand totals.'
-                },
-                showColumnGrandTotals: {
-                  type: 'BOOLEAN',
-                  description: 'Whether to show column grand totals.'
-                },
-                refreshData: {
-                  type: 'BOOLEAN',
-                  description: 'Set true to refresh PivotTable data.'
-                }
+                pivotTableName: { type: 'STRING', description: 'PivotTable name (defaults to first found).' },
+                sheetName: { type: 'STRING', description: 'Sheet name.' },
+                layoutType: { type: 'STRING', description: '"Tabular", "Outline", or "Compact".' },
+                repeatAllItemLabels: { type: 'BOOLEAN', description: 'Toggle Repeat All Item Labels.' },
+                subtotalLocation: { type: 'STRING', description: '"Off", "AtBottom", or "AtTop".' },
+                showRowGrandTotals: { type: 'BOOLEAN' },
+                showColumnGrandTotals: { type: 'BOOLEAN' },
+                refreshData: { type: 'BOOLEAN' }
               }
             }
           },
@@ -2781,26 +2806,16 @@
           },
           {
             name: 'reconcile_itc_books_vs_2b',
-            description: 'TOKEN-SAVER NATIVE ENGINE: Reconciles GST ITC (Books positive rows vs GSTR-2B negative rows) 100% locally inside Excel without sending hundreds of rows to the AI! Matches by GSTIN+Invoice, GSTIN+Amount, or Normalized Party+Amount within tolerance, identifies Partial Matches with exact difference reasons (Taxable/IGST/CGST/SGST diff), verifies Matched sums equal 0, writes Remarks directly into the Remarks column, and returns ONLY a compact summary.',
+            description: 'Local GST ITC reconciler (Books+ vs GSTR-2B-). Auto-detects header row, updates ONLY Remarks & Description, optionally sets Match IDs (assignMatchIds/matchIdsOnly). Preserves all formulas.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                sheetName: {
-                  type: 'STRING',
-                  description: 'Worksheet name containing the Books & GSTR-2B data (omit for active sheet).'
-                },
-                rangeAddress: {
-                  type: 'STRING',
-                  description: 'Optional A1 range (e.g., "A3:L658"). If omitted, uses the sheet used range.'
-                },
-                toleranceInr: {
-                  type: 'NUMBER',
-                  description: 'Rounding tolerance in INR for exact match (default: 2).'
-                },
-                overwriteExistingRemarks: {
-                  type: 'BOOLEAN',
-                  description: 'If true, overwrites all rows in Remarks column; if false, preserves non-empty remarks (default: true).'
-                }
+                sheetName: { type: 'STRING', description: 'Sheet name (omit for active).' },
+                rangeAddress: { type: 'STRING', description: 'A1 range (omit for usedRange).' },
+                toleranceInr: { type: 'NUMBER', description: 'Tolerance INR (default 2).' },
+                overwriteExistingRemarks: { type: 'BOOLEAN', description: 'Overwrite existing remarks (default true).' },
+                assignMatchIds: { type: 'BOOLEAN', description: 'Write MATCH-0001 IDs if asked.' },
+                matchIdsOnly: { type: 'BOOLEAN', description: 'Write ONLY Match IDs without touching Remarks.' }
               }
             }
           },
@@ -2888,56 +2903,29 @@
           },
           {
             name: 'execute_custom_officejs',
-            description: 'Executes custom JavaScript code inside Excel.run(async (context) => { ... }) for any advanced Excel feature. STRICT TOKEN RULE: NEVER return full row arrays! Perform all loops, matching, aggregation, and sheet writes inside JavaScript and return ONLY compact counts/summaries (<= 15 sample items). PIVOT NOTE: Use create_pivot_table/configure_pivot_table for PivotTables; in Office.js, repeatAllItemLabels is a method pivotTable.layout.repeatAllItemLabels(true) (ExcelApi 1.13+) paired with pivotTable.layout.layoutType = "Tabular" — NOT a property on PivotField.',
+            description: 'Runs targeted Excel.run JS (use context.workbook.worksheets.getActiveWorksheet()). NEVER overwrite full usedRange.values; write exact columns only and return compact counts.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                description: {
-                  type: 'STRING',
-                  description: 'Short description of what this Office.js code does.'
-                },
-                asyncFunctionBody: {
-                  type: 'STRING',
-                  description: 'JavaScript statements to execute inside `Excel.run(async (context) => { <asyncFunctionBody> })`. Both `context` and `Excel` are in scope. End with `await context.sync(); return { status: "ok" };`.'
-                }
+                description: { type: 'STRING', description: 'Short summary.' },
+                asyncFunctionBody: { type: 'STRING', description: 'JS body inside Excel.run (`context`, `Excel` in scope). End with `await context.sync(); return { status: "ok" };`.' }
               },
               required: ['description', 'asyncFunctionBody']
             }
           },
           {
             name: 'generate_and_insert_image',
-            description: 'Generates a context-aware image using Gemini Image Generation and inserts it directly into the active Word report (at a specific paragraph or cursor), PowerPoint slide (active or new slide), Excel sheet, or Outlook draft. ALWAYS read the surrounding paragraph or slide first so the image prompt matches the exact context.',
+            description: 'Generates AI illustration and inserts into active Word/PPT/Excel/Outlook.',
             parameters: {
               type: 'OBJECT',
               properties: {
-                prompt: {
-                  type: 'STRING',
-                  description: 'Rich, specific visual description matching the surrounding paragraph, report section, or slide context (clean corporate/editorial illustration, diagram, or photo; avoid tiny illegible text).'
-                },
-                aspectRatio: {
-                  type: 'STRING',
-                  description: 'Image aspect ratio: "16:9" (default for slides & banners), "4:3", "3:2", "1:1", or "9:16".'
-                },
-                placement: {
-                  type: 'STRING',
-                  description: 'Word: "AfterParagraph" (uses targetParagraphText), "AtCursor", "Start", or "End". PowerPoint: "ActiveSlide" (default) or "NewSlide". Excel: "ActiveSheet". Outlook: "InsertInDraft".'
-                },
-                targetParagraphText: {
-                  type: 'STRING',
-                  description: 'Word only (when placement is "AfterParagraph"): a short distinctive phrase from the paragraph or heading directly above where the image should be inserted.'
-                },
-                slideTitle: {
-                  type: 'STRING',
-                  description: 'PowerPoint only (when placement is "NewSlide"): optional title for the newly created slide.'
-                },
-                caption: {
-                  type: 'STRING',
-                  description: 'Optional short figure caption to place directly beneath the image in Word or Outlook.'
-                },
-                widthPx: {
-                  type: 'NUMBER',
-                  description: 'Optional display width in points/pixels (default 460 in Word, 380 in PowerPoint, 420 in Excel/Outlook).'
-                }
+                prompt: { type: 'STRING', description: 'Visual prompt (avoid tiny text).' },
+                aspectRatio: { type: 'STRING', description: '"16:9", "4:3", "3:2", "1:1", or "9:16".' },
+                placement: { type: 'STRING', description: 'Word: "AfterParagraph"|"AtCursor"|"Start"|"End". PPT: "ActiveSlide"|"NewSlide".' },
+                targetParagraphText: { type: 'STRING', description: 'Word AfterParagraph anchor phrase.' },
+                slideTitle: { type: 'STRING', description: 'PPT NewSlide title.' },
+                caption: { type: 'STRING', description: 'Image caption.' },
+                widthPx: { type: 'NUMBER', description: 'Width in pt/px.' }
               },
               required: ['prompt']
             }
@@ -3478,17 +3466,41 @@
       }
     ];
 
+    function compactSchemaNode(node, isTopDesc = false) {
+      if (!node || typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.map(item => compactSchemaNode(item, false));
+      const out = { ...node };
+      if (typeof out.description === 'string') {
+        let s = out.description.replace(/\s+/g, ' ').replace(/^Optional\s+/i, '').trim();
+        if (!isTopDesc && s.length > 96 && (s.match(/"/g) || []).length < 2) {
+          s = s.split(/\.\s+/)[0].slice(0, 96);
+        }
+        out.description = s;
+      }
+      if (out.properties && typeof out.properties === 'object') {
+        const props = {};
+        for (const k of Object.keys(out.properties)) {
+          props[k] = compactSchemaNode(out.properties[k], false);
+        }
+        out.properties = props;
+      }
+      if (out.items) out.items = compactSchemaNode(out.items, false);
+      if (out.parameters) out.parameters = compactSchemaNode(out.parameters, false);
+      return out;
+    }
+
     function getToolsForCurrentHost(userPrompt = '') {
       const allExcelDecls = (EXCEL_AGENT_TOOLS[0] && EXCEL_AGENT_TOOLS[0].functionDeclarations) || [];
       const p = String(userPrompt || '').toLowerCase();
+      const hasPendingAttachedWb = Object.keys(appState.externalWorkbooks || {}).some(
+        k => appState.externalWorkbooks[k] && String(appState.externalWorkbooks[k].source || '').startsWith('Attached ') && !appState.externalWorkbooks[k].consumedInComposer
+      );
       const needsMarket = /(stock|share|nifty|sensex|nse|bse|equity|ticker|nasdaq|nyse|s&p|dow|nav|mutual\s*fund|etf|forex|fx|currency|exchange\s*rate|convert|usd|eur|gbp|jpy|aed|sgd|aud|cad|chf|cny|inr|dollar|euro|pound|dirham|rbi|fbil|as\s*11|ind\s*as\s*21|closing\s*rate|gold|silver|crude|crypto|btc|market\s*cap|valuation)/i.test(p);
       const needsWeb = needsMarket || /(web\s*search|google\s*search|search\s*online|browse|internet|website|url|https?:\/\/|gstin|cin\b|hsn\s*code|sac\s*code|lookup\s*online|check\s*online|news|circular|notification)/i.test(p);
-      const needsExternal = /@|external|other workbook|attached|gstr|reconcil|cross.?workbook/i.test(p) || Object.keys(appState.externalWorkbooks || {}).length > 0;
+      const needsExternal = hasPendingAttachedWb || /@|external|other\s*workbook|open\s*workbook|which\s*is\s*open|\bopen\b|another\s*workbook|attached|workings|gstr.?1|cross.?workbook|import.*sheet|reconcil.*workbook/i.test(p);
       const needsVisualReport = /(report|dashboard|deck|slide|presentation|visual|smartart|smart\s*art|diagram|flowchart|process|timeline|pillars|roadmap|chart|graph|kpi|executive|fascinat|infographic|comparison|cycle|summary\s*sheet|board\s*pack)/i.test(p);
       const needsImage = /(image|picture|photo|visual|illustrat|diagram|infographic|banner|graphic|artwork|draw\b|logo)/i.test(p)
-        || needsVisualReport
-        || appState.officeHost === 'Word'
-        || appState.officeHost === 'PowerPoint';
+        || needsVisualReport;
 
       const filterShared = (decls) => decls.filter(d => {
         if (d.name === 'ask_user_clarification') return true;
@@ -3500,44 +3512,83 @@
       });
 
       const sharedDecls = filterShared(allExcelDecls);
+      const unlockAndKeepSession = (allowedSet, hostKey) => {
+        if (appState.conversationHistory.length > 0 && appState.sessionUnlockedTools instanceof Set) {
+          for (const entry of appState.sessionUnlockedTools) {
+            if (entry.startsWith(`${hostKey}:`)) allowedSet.add(entry.slice(hostKey.length + 1));
+          }
+        }
+        if (appState.sessionUnlockedTools instanceof Set) {
+          for (const tName of allowedSet) appState.sessionUnlockedTools.add(`${hostKey}:${tName}`);
+        }
+      };
+
       if (appState.officeHost === 'Word') {
-        return [{ functionDeclarations: [...sharedDecls, ...WORD_AGENT_DECLARATIONS] }];
+        const needsWordHeavy = needsVisualReport || /(build|create|insert).*(report|chart|diagram|smartart|table)|full\s*report|exec/i.test(p);
+        const wAllowed = new Set(['word_read_document', 'word_find_and_replace', 'word_insert_or_replace_text', 'word_insert_formatted_html', 'word_insert_table', 'word_add_comment', 'execute_custom_wordjs']);
+        if (needsWordHeavy) {
+          wAllowed.add('word_build_executive_report');
+          wAllowed.add('word_insert_chart_image');
+          wAllowed.add('word_insert_smartart_diagram');
+        }
+        unlockAndKeepSession(wAllowed, 'Word');
+        const wList = [...sharedDecls, ...WORD_AGENT_DECLARATIONS.filter(d => wAllowed.has(d.name))];
+        return [{ functionDeclarations: wList.map(d => compactSchemaNode(d, true)) }];
       }
       if (appState.officeHost === 'PowerPoint') {
-        return [{ functionDeclarations: [...sharedDecls, ...PPT_AGENT_DECLARATIONS] }];
+        const needsPptHeavy = needsVisualReport || /(build|create|design).*(deck|slide|presentation|exec|chart|diagram|smartart|kpi)/i.test(p);
+        const pAllowed = new Set(['ppt_read_presentation', 'ppt_update_slide', 'ppt_add_slide', 'ppt_insert_text_on_slide']);
+        if (needsPptHeavy) {
+          pAllowed.add('ppt_create_executive_slide');
+          pAllowed.add('ppt_insert_smartart_diagram');
+          pAllowed.add('ppt_insert_chart_image');
+        }
+        unlockAndKeepSession(pAllowed, 'PowerPoint');
+        const pList = [...sharedDecls, ...PPT_AGENT_DECLARATIONS.filter(d => pAllowed.has(d.name))];
+        return [{ functionDeclarations: pList.map(d => compactSchemaNode(d, true)) }];
       }
       if (appState.officeHost === 'Outlook') {
-        return [{ functionDeclarations: [...sharedDecls, ...OUTLOOK_AGENT_DECLARATIONS] }];
+        const oList = [...sharedDecls, ...OUTLOOK_AGENT_DECLARATIONS];
+        return [{ functionDeclarations: oList.map(d => compactSchemaNode(d, true)) }];
       }
 
-      // Excel Intent-Based Dynamic Tool Subset (saves 2,500–3,500 tokens on every turn!)
+      // Ultra-slim 5-tool Excel base (cuts Turn-1 schema overhead by ~60%) + session prefix lock for cross-turn caching
       const coreExcel = new Set([
         'ask_user_clarification',
         'audit_workbook',
-        'read_multiple_sheets_compact',
         'read_excel_range',
         'write_excel_range_or_formula',
-        'batch_write_excel_ranges',
-        'manage_worksheet',
-        'format_excel_range',
         'execute_custom_officejs'
       ]);
-      if (/reconcil|2b|itc|gstr/i.test(p)) coreExcel.add('reconcile_itc_books_vs_2b');
+
+      if (/all\s*sheet|multi|across\s*sheet|tabs|workbook|audit|review|summar|reconcil|compar|schedule\s*iii|financial|checklist|report|dash|exec/i.test(p)) {
+        coreExcel.add('read_multiple_sheets_compact');
+      }
+      if (/batch|multiple|across\s*sheet|checklist|schedule|populate|fill|update\s*all|report|dash|fix\s*formula/i.test(p) || p.length > 180) {
+        coreExcel.add('batch_write_excel_ranges');
+      }
+      if (/sheet|tab|create|rename|freeze|new\s*tab|import|reconcil|pivot|dash|report/i.test(p)) {
+        coreExcel.add('manage_worksheet');
+      }
+      if (/format|bold|color|colour|font|border|style|currency|percent|number\s*format|beautif|clean\s*up/i.test(p)) {
+        coreExcel.add('format_excel_range');
+      }
+      if (/reconcil|2b|itc|gstr|match\s*id|\bmatched\b|books\s*vs/i.test(p)) coreExcel.add('reconcile_itc_books_vs_2b');
       if (/reconcil|compare|cross.?sheet|cross.?workbook/i.test(p) || needsExternal) {
         coreExcel.add('reconcile_workbooks_or_sheets');
       }
-      if (/pivot|hsn|repeat|item\s*label|tabular|subtotal|grand\s*total/i.test(p)) {
+      if (!/=subtotal\(/i.test(p) && /pivot|hsn|repeat|item\s*label|tabular|grand\s*total|(?:hide|show|remove|disable|enable|turn\s*(?:on|off))\s*subtotals?/i.test(p)) {
         coreExcel.add('create_pivot_table');
         coreExcel.add('configure_pivot_table');
       }
-      if (/table/i.test(p) || needsVisualReport) coreExcel.add('create_excel_table');
+      if (/\btable\b/i.test(p) || needsVisualReport) coreExcel.add('create_excel_table');
       if (/chart|graph|plot/i.test(p) || needsVisualReport) coreExcel.add('create_excel_chart');
       if (needsVisualReport) {
         coreExcel.add('excel_build_visual_dashboard');
         coreExcel.add('excel_insert_smartart_diagram');
       }
-      if (/highlight|flag|color|colour/i.test(p)) coreExcel.add('highlight_audit_cells');
-      if (/formula|error|#ref|#name|#div|#value|#n\/a/i.test(p)) coreExcel.add('diagnose_and_fix_formula_errors');
+      if (/highlight|flag|color|colour|mark\b/i.test(p)) coreExcel.add('highlight_audit_cells');
+      if (/formula|error|#ref|#name|#div|#value|#n\/a|#spill|broken/i.test(p)) coreExcel.add('diagnose_and_fix_formula_errors');
       if (needsWeb) {
         coreExcel.add('google_web_search');
         coreExcel.add('fetch_web_page_or_api');
@@ -3555,7 +3606,9 @@
         coreExcel.add('import_external_sheet');
       }
 
-      return [{ functionDeclarations: allExcelDecls.filter(d => coreExcel.has(d.name)) }];
+      unlockAndKeepSession(coreExcel, 'Excel');
+
+      return [{ functionDeclarations: allExcelDecls.filter(d => coreExcel.has(d.name)).map(d => compactSchemaNode(d, true)) }];
     }
 
     /*************************************************************************
@@ -6737,25 +6790,29 @@
             const scanAll = Boolean(args.includeAllSheetsData || appState.scanAllSheetsMode);
 
             if (!scanAll) {
-              // Ultra-lean Active Sheet preview (max 25 rows) so 600+ row sheets cost ~600 tokens instead of 9,000+!
-              const previewLimit = 25;
+              // Dynamic lean preview: 15 rows on wide (>=17 col) sheets, 20 rows normally
+              const previewLimit = (!activeUr.isNullObject && activeUr.columnCount > 16) ? 15 : 20;
               const compactRows = activeUr.isNullObject
                 ? []
                 : buildCompactSheetRowsRepresentation(activeUr.values, activeUr.formulas, previewLimit);
+              const allOtherTabs = sheets.items.map(s => s.name).filter(n => n !== activeSheetObj.name);
+              const otherTabsDisplay = allOtherTabs.length > 25
+                ? [...allOtherTabs.slice(0, 25), `(+${allOtherTabs.length - 25} more tabs)`]
+                : allOtherTabs;
 
               return {
-                mode: 'ACTIVE_SHEET_ONLY (Ultra Token-Saver)',
+                mode: 'ACTIVE_SHEET_ONLY',
                 activeWorkbookName: appState.currentWorkbookName,
                 activeWorksheet: activeSheetObj.name,
-                otherWorksheetNamesOnly: sheets.items.map(s => s.name).filter(n => n !== activeSheetObj.name),
+                otherWorksheetNamesOnly: otherTabsDisplay,
                 usedRangeAddress: activeUr.isNullObject ? 'Empty' : activeUr.address,
                 dimensions: activeUr.isNullObject ? '0x0' : `${activeUr.rowCount}x${activeUr.columnCount}`,
                 totalRowsInActiveSheet: activeUr.isNullObject ? 0 : activeUr.rowCount,
                 previewRowsShown: compactRows.length,
                 activeSheetRows: compactRows,
                 note: activeUr.rowCount > previewLimit
-                  ? `Showing first ${previewLimit} of ${activeUr.rowCount} rows to save tokens. For full-sheet ITC reconciliation, call reconcile_itc_books_vs_2b directly (0 row dump!). For other bulk operations, run execute_custom_officejs and return ONLY compact summary counts.`
-                  : 'Other worksheets were NOT read to save tokens. Call read_excel_range only if another tab is explicitly requested.'
+                  ? `Showing ${previewLimit}/${activeUr.rowCount} rows. For ITC reco call reconcile_itc_books_vs_2b; for bulk writes use targeted column getRange in execute_custom_officejs.`
+                  : 'Other tabs unread to save tokens.'
               };
             }
 
@@ -6837,14 +6894,17 @@
           if (name === 'read_excel_range') {
             const targetRange = targetSheet.getRange(parsedAddr.cleanAddress);
             targetSheet.load('name');
-            targetRange.load(['address', 'values', 'formulas', 'rowCount', 'columnCount']);
+            targetRange.load(['address', 'rowIndex', 'columnIndex', 'values', 'formulas', 'rowCount', 'columnCount']);
             await context.sync();
+            const parsedStart = parseA1Range(targetRange.address || parsedAddr.cleanAddress);
+            const startRowNum = Number.isFinite(targetRange.rowIndex) ? (targetRange.rowIndex + 1) : (parsedStart.startRow + 1);
+            const startColIdx = Number.isFinite(targetRange.columnIndex) ? targetRange.columnIndex : parsedStart.startCol;
             return {
               sheetName: targetSheet.name,
               address: targetRange.address,
               rowCount: targetRange.rowCount,
               columnCount: targetRange.columnCount,
-              compactRows: buildCompactSheetRowsRepresentation(targetRange.values, targetRange.formulas, 100)
+              compactRows: buildCompactSheetRowsRepresentation(targetRange.values, targetRange.formulas, 100, startRowNum, startColIdx)
             };
           }
 
@@ -7206,18 +7266,54 @@
           if (name === 'reconcile_itc_books_vs_2b') {
             const tol = Number(args.toleranceInr ?? 2);
             const overwrite = args.overwriteExistingRemarks !== false;
+            const assignMatchIds = Boolean(args.assignMatchIds || args.matchIdsOnly);
+            const matchIdsOnly = Boolean(args.matchIdsOnly);
             const targetRange = args.rangeAddress
               ? targetSheet.getRange(parsedAddr.cleanAddress)
               : targetSheet.getUsedRangeOrNullObject();
             targetSheet.load('name');
-            targetRange.load(['isNullObject', 'address', 'rowCount', 'columnCount', 'values']);
+            targetRange.load(['isNullObject', 'address', 'rowIndex', 'columnIndex', 'rowCount', 'columnCount', 'values']);
             await context.sync();
             if (targetRange.isNullObject || !targetRange.values || targetRange.values.length < 2) {
               return { status: 'error', message: 'No data found in target range for ITC reconciliation.' };
             }
 
             const vals = targetRange.values;
-            const headers = vals[0].map(h => String(h || '').trim().toLowerCase().replace(/\s+/g, ' '));
+            const parsedRange = parseA1Range(targetRange.address || parsedAddr.cleanAddress);
+            const baseRow0 = Number.isFinite(targetRange.rowIndex) ? targetRange.rowIndex : parsedRange.startRow;
+            const baseCol0 = Number.isFinite(targetRange.columnIndex) ? targetRange.columnIndex : parsedRange.startCol;
+
+            const normHeader = (h) => String(h || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+
+            // Auto-detect real table header row (handles sheets with Row 1–N summaries above the table!)
+            let headerRowIdx = 0;
+            let bestHeaderScore = -1;
+            const maxScanRow = Math.min(35, vals.length - 2);
+            for (let ri = 0; ri <= maxScanRow; ri++) {
+              const rowNorm = (vals[ri] || []).map(normHeader);
+              let score = 0;
+              if (rowNorm.some(h => h.includes('gstin') || h.includes('gst no') || h.includes('gst number'))) score += 2;
+              if (rowNorm.some(h => h.includes('invoice') || h.includes('boe') || h.includes('doc no'))) score += 2;
+              if (rowNorm.some(h => h.includes('taxable'))) score += 2;
+              if (rowNorm.some(h => h.includes('igst'))) score += 1;
+              if (rowNorm.some(h => h.includes('cgst'))) score += 1;
+              if (rowNorm.some(h => h.includes('sgst') || h.includes('utgst'))) score += 1;
+              if (rowNorm.some(h => h.includes('party') || h.includes('supplier') || h.includes('vendor'))) score += 1;
+              if (rowNorm.some(h => h.includes('remark') || h.includes('status'))) score += 1;
+              if (rowNorm.some(h => h.includes('base') || h.includes('source'))) score += 1;
+              if (score > bestHeaderScore) {
+                bestHeaderScore = score;
+                headerRowIdx = ri;
+              }
+            }
+            if (bestHeaderScore < 3) {
+              return {
+                status: 'error',
+                message: 'Could not detect GST ITC header row (expected columns like GSTIN, Invoice/BOE no, Taxable Value, IGST/CGST/SGST, Remarks).'
+              };
+            }
+
+            const headers = (vals[headerRowIdx] || []).map(normHeader);
             const findCol = (patterns, fallback) => {
               for (const p of patterns) {
                 const idx = headers.findIndex(h => h.includes(p));
@@ -7225,15 +7321,47 @@
               }
               return fallback;
             };
-            const colBase = findCol(['base', 'source', 'type'], 0);
-            const colParty = findCol(['party', 'supplier', 'vendor', 'trade name'], 2);
-            const colGstin = findCol(['gstin', 'gst no', 'gst number'], 3);
-            const colInv = findCol(['invoice', 'boe', 'doc no', 'bill'], 4);
-            const colTaxable = findCol(['taxable'], 7);
-            const colIgst = findCol(['igst'], 8);
-            const colCgst = findCol(['cgst'], 9);
-            const colSgst = findCol(['sgst', 'utgst'], 10);
-            const colRemarks = findCol(['remark', 'status', 'reco'], headers.length - 1);
+            const colBase = findCol(['base', 'source', 'reco source', 'origin'], -1);
+            const colParty = findCol(['party', 'supplier', 'vendor', 'trade name'], -1);
+            const colGstin = findCol(['gstin', 'gst no', 'gst number'], -1);
+            const colInv = findCol(['invoice', 'boe', 'doc no', 'bill no'], -1);
+            const colTaxable = findCol(['taxable'], -1);
+            const colIgst = findCol(['igst'], -1);
+            const colCgst = findCol(['cgst'], -1);
+            const colSgst = findCol(['sgst', 'utgst'], -1);
+            const colRemarks = findCol(['remark', 'reco status', 'status', 'reco'], headers.length - 1);
+            let colDesc = findCol(['description', 'diff reason', 'reason', 'variance', 'difference'], -1);
+            if (colDesc < 0 || colDesc === colRemarks) {
+              colDesc = colRemarks + 1; // Adjacent column next to Remarks
+            }
+            const colMatchId = findCol(['match id', 'match_id', 'pair id', 'matchid'], -1);
+
+            const dataStartOffset = headerRowIdx + 1;
+            const dataRowCount = vals.length - dataStartOffset;
+            if (dataRowCount <= 0) {
+              return { status: 'error', message: `Header detected at row ${baseRow0 + headerRowIdx + 1}, but no data rows exist below it.` };
+            }
+
+            const dataStartRow1 = baseRow0 + dataStartOffset + 1;
+            const dataEndRow1 = dataStartRow1 + dataRowCount - 1;
+            const colAddr = (relColIdx) => {
+              const letStr = indexToColLetter(baseCol0 + relColIdx);
+              return `${letStr}${dataStartRow1}:${letStr}${dataEndRow1}`;
+            };
+
+            const remarksRange = targetSheet.getRange(colAddr(colRemarks));
+            remarksRange.load('formulas');
+            let descRange = null;
+            if (!matchIdsOnly && colDesc >= 0) {
+              descRange = targetSheet.getRange(colAddr(colDesc));
+              descRange.load('formulas');
+            }
+            let matchIdRange = null;
+            if (assignMatchIds && colMatchId >= 0) {
+              matchIdRange = targetSheet.getRange(colAddr(colMatchId));
+              matchIdRange.load('formulas');
+            }
+            await context.sync();
 
             const normStr = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
             const normParty = (s) => String(s || '').toUpperCase()
@@ -7244,35 +7372,111 @@
               return Number.isFinite(n) ? n : 0;
             };
 
+            const remarksFormulas = remarksRange.formulas || [];
+            const descFormulas = descRange ? (descRange.formulas || []) : [];
+            const matchIdFormulas = matchIdRange ? (matchIdRange.formulas || []) : [];
+
+            const undoBatch = [
+              { isExcel: true, sheetName: targetSheet.name, rangeAddress: colAddr(colRemarks), formulas: remarksFormulas }
+            ];
+            if (descRange) {
+              undoBatch.push({ isExcel: true, sheetName: targetSheet.name, rangeAddress: colAddr(colDesc), formulas: descFormulas });
+            }
+            if (matchIdRange) {
+              undoBatch.push({ isExcel: true, sheetName: targetSheet.name, rangeAddress: colAddr(colMatchId), formulas: matchIdFormulas });
+            }
+            appState.undoStack.push({ isExcel: true, batchItems: undoBatch });
+
+            const remarksOut = Array.from({ length: dataRowCount }, (_, di) => [remarksFormulas[di] ? remarksFormulas[di][0] : '']);
+            const descOut = Array.from({ length: dataRowCount }, (_, di) => [descFormulas[di] ? descFormulas[di][0] : '']);
+            const matchIdOut = Array.from({ length: dataRowCount }, (_, di) => [matchIdFormulas[di] ? matchIdFormulas[di][0] : '']);
+
+            // Fast Match-ID-only surgical pass (touches ONLY Match ID column!)
+            if (matchIdsOnly) {
+              if (!matchIdRange) {
+                return { status: 'error', message: 'No "Match ID" column found in table headers.' };
+              }
+              const groupMap = new Map();
+              let assigned = 0;
+              for (let di = 0; di < dataRowCount; di++) {
+                const r = vals[dataStartOffset + di] || [];
+                const statusTxt = String(r[colRemarks] || '').trim().toLowerCase();
+                if (!statusTxt.includes('matched') && !statusTxt.includes('partial')) continue;
+                if (typeof matchIdFormulas[di]?.[0] === 'string' && matchIdFormulas[di][0].startsWith('=')) continue;
+                const gstin = colGstin >= 0 ? normStr(r[colGstin]) : '';
+                const inv = colInv >= 0 ? normStr(r[colInv]) : '';
+                const key = `${gstin}|${inv}`;
+                if (!gstin && !inv) continue;
+                if (!groupMap.has(key)) groupMap.set(key, `MATCH-${String(groupMap.size + 1).padStart(4, '0')}`);
+                matchIdOut[di][0] = groupMap.get(key);
+                assigned++;
+              }
+              matchIdRange.values = matchIdOut;
+              await context.sync();
+              return {
+                status: 'match_ids_assigned_surgically',
+                sheetName: targetSheet.name,
+                columnUpdated: `${indexToColLetter(baseCol0 + colMatchId)} (${dataStartRow1}:${dataEndRow1})`,
+                uniqueMatchGroups: groupMap.size,
+                rowsUpdated: assigned
+              };
+            }
+
             const booksRows = [];
             const gstr2bRows = [];
-            const remarksOut = vals.map(r => [r[colRemarks] ?? '']);
 
-            for (let i = 1; i < vals.length; i++) {
-              const r = vals[i];
-              const baseRaw = String(r[colBase] || '').trim().toLowerCase();
-              const taxable = toNum(r[colTaxable]);
-              const igst = toNum(r[colIgst]);
-              const cgst = toNum(r[colCgst]);
-              const sgst = toNum(r[colSgst]);
+            for (let di = 0; di < dataRowCount; di++) {
+              const r = vals[dataStartOffset + di] || [];
+              const baseRaw = colBase >= 0 ? String(r[colBase] || '').trim().toLowerCase() : '';
+              const taxable = colTaxable >= 0 ? toNum(r[colTaxable]) : 0;
+              const igst = colIgst >= 0 ? toNum(r[colIgst]) : 0;
+              const cgst = colCgst >= 0 ? toNum(r[colCgst]) : 0;
+              const sgst = colSgst >= 0 ? toNum(r[colSgst]) : 0;
               const totalTax = igst + cgst + sgst;
               const grandTotal = taxable + totalTax;
-              if (Math.abs(taxable) < 0.001 && Math.abs(totalTax) < 0.001 && !String(r[colParty] || '').trim()) {
+              const partyTxt = colParty >= 0 ? String(r[colParty] || '').trim() : '';
+              const gstinTxt = colGstin >= 0 ? normStr(r[colGstin]) : '';
+              const invTxt = colInv >= 0 ? normStr(r[colInv]) : '';
+              if (Math.abs(taxable) < 0.001 && Math.abs(totalTax) < 0.001 && !partyTxt && !gstinTxt) {
                 continue;
               }
               const item = {
-                idx: i,
-                party: String(r[colParty] || '').trim(),
-                pKey: normParty(r[colParty]),
-                gstin: normStr(r[colGstin]),
-                inv: normStr(r[colInv]),
+                di,
+                party: partyTxt,
+                pKey: normParty(partyTxt),
+                gstin: gstinTxt,
+                inv: invTxt,
                 taxable, igst, cgst, sgst, totalTax, grandTotal,
                 matched: false,
-                remark: ''
+                remark: '',
+                diffReason: '',
+                matchId: ''
               };
-              const is2B = baseRaw.includes('2b') || baseRaw.includes('gstr') || grandTotal < -0.001 || (Math.abs(grandTotal) < 0.001 && totalTax < -0.001);
+              const explicit2B = baseRaw.includes('2b') || baseRaw.includes('gstr');
+              const explicitBooks = baseRaw.includes('book') || baseRaw.includes('tally') || baseRaw.includes('purch');
+              const signIs2B = grandTotal < -0.001 || (Math.abs(grandTotal) < 0.001 && totalTax < -0.001);
+              const is2B = explicit2B ? true : (explicitBooks ? false : signIs2B);
               if (is2B) gstr2bRows.push(item);
               else booksRows.push(item);
+            }
+
+            // Build O(1) hash indices over GSTR-2B rows
+            const g2bByGstinInv = new Map();
+            const g2bByInv = new Map();
+            const g2bByGstin = new Map();
+            const g2bByParty5 = new Map();
+            const g2bByTaxBucket = new Map();
+            const addToBucket = (map, k, obj) => {
+              if (!k && k !== 0) return;
+              if (!map.has(k)) map.set(k, []);
+              map.get(k).push(obj);
+            };
+            for (const g of gstr2bRows) {
+              if (g.gstin && g.inv) addToBucket(g2bByGstinInv, `${g.gstin}|${g.inv}`, g);
+              if (g.inv) addToBucket(g2bByInv, g.inv, g);
+              if (g.gstin) addToBucket(g2bByGstin, g.gstin, g);
+              if (g.pKey.length >= 4) addToBucket(g2bByParty5, g.pKey.slice(0, 5), g);
+              if (Math.abs(g.totalTax) >= 1) addToBucket(g2bByTaxBucket, Math.round(Math.abs(g.totalTax)), g);
             }
 
             const stats = {
@@ -7286,6 +7490,7 @@
               matchedNetSgstSum: 0,
               partialSamples: []
             };
+            let matchSeq = 0;
 
             const isZeroSum = (b, g) =>
               Math.abs(b.taxable + g.taxable) <= tol &&
@@ -7293,11 +7498,17 @@
               Math.abs(b.cgst + g.cgst) <= tol &&
               Math.abs(b.sgst + g.sgst) <= tol;
 
-            const markPair = (b, g, remarkText, isPartial = false) => {
+            const markPair = (b, g, remarkText, diffReasonText = '', isPartial = false) => {
               b.matched = true;
               g.matched = true;
               b.remark = remarkText;
               g.remark = remarkText;
+              b.diffReason = diffReasonText;
+              g.diffReason = diffReasonText;
+              matchSeq++;
+              const mId = `MATCH-${String(matchSeq).padStart(4, '0')}`;
+              b.matchId = mId;
+              g.matchId = mId;
               if (!isPartial) {
                 stats.matchedPairs++;
                 stats.matchedNetTaxableSum += b.taxable + g.taxable;
@@ -7306,11 +7517,11 @@
                 stats.matchedNetSgstSum += b.sgst + g.sgst;
               } else {
                 stats.partiallyMatchedPairs++;
-                if (stats.partialSamples.length < 12) {
+                if (stats.partialSamples.length < 10) {
                   stats.partialSamples.push({
                     party: b.party || g.party,
                     inv: b.inv || g.inv,
-                    reason: remarkText
+                    reason: diffReasonText
                   });
                 }
               }
@@ -7319,72 +7530,122 @@
             // Pass 1: Exact GSTIN + Invoice + Zero-Sum
             for (const b of booksRows) {
               if (b.matched || !b.gstin || !b.inv) continue;
-              const hit = gstr2bRows.find(g => !g.matched && g.gstin === b.gstin && g.inv === b.inv && isZeroSum(b, g));
+              const candidates = g2bByGstinInv.get(`${b.gstin}|${b.inv}`);
+              const hit = candidates && candidates.find(g => !g.matched && isZeroSum(b, g));
               if (hit) markPair(b, hit, 'Matched');
             }
-            // Pass 2: Invoice + Zero-Sum (when GSTIN blank in Books)
+            // Pass 2: Exact Invoice + Zero-Sum
             for (const b of booksRows) {
               if (b.matched || !b.inv) continue;
-              const hit = gstr2bRows.find(g => !g.matched && g.inv === b.inv && isZeroSum(b, g));
+              const candidates = g2bByInv.get(b.inv);
+              const hit = candidates && candidates.find(g => !g.matched && isZeroSum(b, g));
               if (hit) markPair(b, hit, 'Matched');
             }
-            // Pass 3: GSTIN or Party Prefix + Zero-Sum (when Invoice No missing/formatted differently)
+            // Pass 3: GSTIN or Party Prefix + Zero-Sum
             for (const b of booksRows) {
               if (b.matched) continue;
-              const hit = gstr2bRows.find(g => {
-                if (g.matched || !isZeroSum(b, g)) return false;
-                if (b.gstin && g.gstin && b.gstin === g.gstin) return true;
-                if (b.pKey.length >= 4 && g.pKey.length >= 4 && (b.pKey.includes(g.pKey.slice(0, 5)) || g.pKey.includes(b.pKey.slice(0, 5)))) return true;
-                return false;
-              });
+              let hit = null;
+              if (b.gstin) {
+                const cands = g2bByGstin.get(b.gstin);
+                hit = cands && cands.find(g => !g.matched && isZeroSum(b, g));
+              }
+              if (!hit && b.pKey.length >= 4) {
+                const cands = g2bByParty5.get(b.pKey.slice(0, 5));
+                hit = cands && cands.find(g => !g.matched && isZeroSum(b, g) && (b.pKey.includes(g.pKey.slice(0, 5)) || g.pKey.includes(b.pKey.slice(0, 5))));
+              }
               if (hit) markPair(b, hit, 'Matched');
             }
-            // Pass 4: Exact Amount Zero-Sum across remaining unmatched rows
+            // Pass 4: Exact Amount Zero-Sum across rounded tax buckets
             for (const b of booksRows) {
               if (b.matched || Math.abs(b.totalTax) < 1) continue;
-              const hit = gstr2bRows.find(g => !g.matched && isZeroSum(b, g));
-              if (hit) markPair(b, hit, 'Matched');
+              const rounded = Math.round(Math.abs(b.totalTax));
+              for (const bucket of [rounded - 1, rounded, rounded + 1]) {
+                const cands = g2bByTaxBucket.get(bucket);
+                const hit = cands && cands.find(g => !g.matched && isZeroSum(b, g));
+                if (hit) {
+                  markPair(b, hit, 'Matched');
+                  break;
+                }
+              }
             }
-            // Pass 5: Partial Match (Same GSTIN+Invoice or Same Party+Invoice, but Taxable/Tax differs)
+            // Pass 5: Partial Match (Same GSTIN+Invoice or Same Party+Invoice, Taxable/Tax differs)
             for (const b of booksRows) {
               if (b.matched || !b.inv) continue;
-              const hit = gstr2bRows.find(g => !g.matched && g.inv === b.inv && (
-                (b.gstin && g.gstin && b.gstin === g.gstin) ||
-                (b.pKey.length >= 4 && g.pKey.length >= 4 && (b.pKey.includes(g.pKey.slice(0, 5)) || g.pKey.includes(b.pKey.slice(0, 5))))
-              ));
+              let hit = null;
+              if (b.gstin) {
+                const cands = g2bByGstinInv.get(`${b.gstin}|${b.inv}`);
+                hit = cands && cands.find(g => !g.matched);
+              }
+              if (!hit) {
+                const cands = g2bByInv.get(b.inv);
+                hit = cands && cands.find(g => !g.matched && (
+                  (b.gstin && g.gstin && b.gstin === g.gstin) ||
+                  (b.pKey.length >= 4 && g.pKey.length >= 4 && (b.pKey.includes(g.pKey.slice(0, 5)) || g.pKey.includes(b.pKey.slice(0, 5))))
+                ));
+              }
               if (hit) {
                 const diffs = [];
                 const dTaxable = +(b.taxable + hit.taxable).toFixed(2);
                 const dIgst = +(b.igst + hit.igst).toFixed(2);
                 const dCgst = +(b.cgst + hit.cgst).toFixed(2);
                 const dSgst = +(b.sgst + hit.sgst).toFixed(2);
-                if (Math.abs(dTaxable) > tol) diffs.push(`Taxable diff ${dTaxable}`);
-                if (Math.abs(dIgst) > tol) diffs.push(`IGST diff ${dIgst}`);
-                if (Math.abs(dCgst) > tol) diffs.push(`CGST diff ${dCgst}`);
-                if (Math.abs(dSgst) > tol) diffs.push(`SGST diff ${dSgst}`);
-                markPair(b, hit, `Partially Matched (${diffs.join(', ') || 'Minor variance'})`, true);
+                if (Math.abs(dTaxable) > tol) diffs.push(`Taxable diff ${dTaxable > 0 ? '+' : ''}${dTaxable}`);
+                if (Math.abs(dIgst) > tol) diffs.push(`IGST diff ${dIgst > 0 ? '+' : ''}${dIgst}`);
+                if (Math.abs(dCgst) > tol) diffs.push(`CGST diff ${dCgst > 0 ? '+' : ''}${dCgst}`);
+                if (Math.abs(dSgst) > tol) diffs.push(`SGST diff ${dSgst > 0 ? '+' : ''}${dSgst}`);
+                if (!diffs.length) diffs.push('Invoice date or minor head variance');
+                markPair(b, hit, 'Partially Matched', diffs.join('; '), true);
               }
             }
 
+            const applyRowToOutputs = (item) => {
+              const di = item.di;
+              const isRemFormula = typeof remarksFormulas[di]?.[0] === 'string' && remarksFormulas[di][0].startsWith('=');
+              if (!isRemFormula && (overwrite || !String(remarksOut[di][0] || '').trim())) {
+                remarksOut[di][0] = item.remark;
+              }
+              if (descRange) {
+                const isDescFormula = typeof descFormulas[di]?.[0] === 'string' && descFormulas[di][0].startsWith('=');
+                if (!isDescFormula && (overwrite || !String(descOut[di][0] || '').trim())) {
+                  descOut[di][0] = item.diffReason || '';
+                }
+              }
+              if (matchIdRange) {
+                const isMidFormula = typeof matchIdFormulas[di]?.[0] === 'string' && matchIdFormulas[di][0].startsWith('=');
+                if (!isMidFormula && (overwrite || !String(matchIdOut[di][0] || '').trim())) {
+                  matchIdOut[di][0] = item.matchId || '';
+                }
+              }
+            };
+
             for (const b of booksRows) {
               if (!b.matched) { b.remark = 'Only in Books'; stats.onlyInBooks++; }
-              if (overwrite || !String(remarksOut[b.idx][0] || '').trim()) remarksOut[b.idx][0] = b.remark;
+              applyRowToOutputs(b);
             }
             for (const g of gstr2bRows) {
               if (!g.matched) { g.remark = 'Only in 2B'; stats.onlyIn2B++; }
-              if (overwrite || !String(remarksOut[g.idx][0] || '').trim()) remarksOut[g.idx][0] = g.remark;
+              applyRowToOutputs(g);
             }
 
-            // Write Remarks column back in a SINGLE Excel.run batch!
-            const remarksColRange = targetRange.getColumn(colRemarks);
-            remarksColRange.values = remarksOut;
-            remarksColRange.format.autofitColumns();
+            // Write ONLY the exact Remarks, adjacent Description, and optional Match ID columns (never overwriting any other column or row above header!)
+            remarksRange.values = remarksOut;
+            const columnsUpdated = [`${colAddr(colRemarks)} (Remarks)`];
+            if (descRange) {
+              descRange.values = descOut;
+              columnsUpdated.push(`${colAddr(colDesc)} (Description)`);
+            }
+            if (matchIdRange) {
+              matchIdRange.values = matchIdOut;
+              columnsUpdated.push(`${colAddr(colMatchId)} (Match ID)`);
+            }
             await context.sync();
 
             return {
               status: 'itc_reconciliation_completed_locally',
               sheetName: targetSheet.name,
-              rangeAddress: targetRange.address,
+              headerRowDetected: baseRow0 + headerRowIdx + 1,
+              columnsUpdated,
+              formulasAboveHeaderAndOtherColsPreserved: true,
               totalBooksRows: booksRows.length,
               total2BRows: gstr2bRows.length,
               summary: {
@@ -7621,8 +7882,24 @@
           }
 
           if (name === 'execute_custom_officejs') {
+            const code = String(args.asyncFunctionBody || '');
+            if (/\bcontext\.activeSheet\b/.test(code)) {
+              return {
+                status: 'invalid_officejs_api',
+                message: 'context.activeSheet does not exist in Excel Office.js. Use context.workbook.worksheets.getActiveWorksheet().'
+              };
+            }
+            const urVars = [...code.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*\.getUsedRange/g)].map(m => m[1]);
+            const overwritesFullUsed = urVars.some(v => new RegExp(`\\b${v}\\.(?:values|formulas)\\s*=`).test(code))
+              || /\.getUsedRange(?:OrNullObject)?\([^)]*\)\.(?:values|formulas)\s*=/.test(code);
+            if (overwritesFullUsed) {
+              return {
+                status: 'blocked_to_protect_formulas',
+                message: 'SAFETY BLOCK: Overwriting whole usedRange.values destroys SUBTOTAL/SUMIF/TEXT formulas in untouched columns! Update ONLY exact target column(s) via sheet.getRange("Q9:R7299").values or sheet.getRangeByIndexes(startRow0, targetCol0, count, 1).values.'
+              };
+            }
             const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-            const customFn = new AsyncFunction('context', 'Excel', args.asyncFunctionBody);
+            const customFn = new AsyncFunction('context', 'Excel', code);
             const result = await customFn(context, window.Excel);
             await context.sync();
             return {
@@ -8017,19 +8294,32 @@
         return {
           tier: 'High',
           modelId: rt.highModel || DEFAULT_ROUTER_TIERS.highModel,
-          thinkingBudget: 2048,
+          thinkingBudget: 1536,
           imageModel: rt.highImageModel || DEFAULT_ROUTER_TIERS.highImageModel,
           reason: 'Statutory / deep multi-factor reasoning'
         };
       }
 
-      // MEDIUM TIER: Reports, decks/slides, image generation, reconciliation, PDF/Word attachments, cross-workbook @refs, board resolutions
+      // LITE LOCAL ENGINE FAST-PATH: Deterministic native tools (single-sheet ITC reco, PivotTables, Match IDs, formulas, formatting) need 0 thinking!
+      const liteLocalPatterns = /(pivot|hsn|repeat.*label|tabular|subtotal|match\s*id|\bmatched\b|reconcil.*\b(itc|2b|books|active)\b|#ref|#name|#div|#n\/a|find\s+and\s+replace|format\s+)/i;
+      const hasAttachedWbOrDocs = docCount > 0 || wbCount > 0 || /@\S+\[|gstr.?1|cross.?workbook/i.test(lower);
+      if (!hasAttachedWbOrDocs && liteLocalPatterns.test(lower) && !/(report|deck|slides|dashboard|presentation|generate\s+.*image)/i.test(lower)) {
+        return {
+          tier: 'Lite',
+          modelId: rt.liteModel || DEFAULT_ROUTER_TIERS.liteModel,
+          thinkingBudget: 0,
+          imageModel: rt.liteImageModel || DEFAULT_ROUTER_TIERS.liteImageModel,
+          reason: 'Deterministic local engine (0-thinking fast path)'
+        };
+      }
+
+      // MEDIUM TIER: Reports, decks/slides, image generation, cross-workbook @refs, PDF/Word attachments, board resolutions
       const mediumPatterns = /(generate\s*.*image|add\s*.*image|visual|illustrat|diagram|infographic|powerpoint|presentation|deck|slides?|board\s*resolution|draft\s*a?\s*report|memo|agreement|policy|reconcil|gstr|2b|pivot|chart|graph|compare|analy[sz]e|variance|cash\s*flow|forecast|@\S+\[)/i;
       if (mediumPatterns.test(lower) || docCount >= 1 || wbCount >= 1 || hostName === 'PowerPoint' || p.length > 260) {
         return {
           tier: 'Medium',
           modelId: rt.mediumModel || DEFAULT_ROUTER_TIERS.mediumModel,
-          thinkingBudget: 512,
+          thinkingBudget: 256,
           imageModel: rt.liteImageModel || DEFAULT_ROUTER_TIERS.liteImageModel,
           reason: docCount > 0 ? 'Attached document / multimodal task' : 'Drafting, visuals, or multi-step workflow'
         };
@@ -8688,6 +8978,7 @@
       appState.currentSessionId = 'sess_' + Date.now();
       appState.currentSessionTitle = 'New conversation';
       appState.conversationHistory = [];
+      appState.sessionUnlockedTools = new Set();
       appState.renderedCards = [];
       appState.attachedDocuments = {};
       Object.keys(appState.externalWorkbooks || {}).forEach(name => {
@@ -8716,6 +9007,7 @@
       appState.currentSessionId = found.id;
       appState.currentSessionTitle = found.title;
       appState.conversationHistory = found.conversationHistory || [];
+      appState.sessionUnlockedTools = new Set();
       appState.renderedCards = [];
 
       const chatLog = document.getElementById('chatLog');
@@ -9197,7 +9489,8 @@
         return `Import "${a.sourceSheetName || 'first sheet'}" from "${a.workbookName || 'external workbook'}" into sheet "${a.targetSheetName || 'Imported_Sheet'}".`;
       }
       if (fc.name === 'reconcile_itc_books_vs_2b') {
-        return `Reconcile Books vs. GSTR-2B entries${sheet} and update the Remarks column.`;
+        if (a.matchIdsOnly) return `Assign Match IDs in the Match ID column for matched rows${sheet} (formulas preserved).`;
+        return `Reconcile Books vs. GSTR-2B entries${sheet} and update ONLY Remarks & Description${a.assignMatchIds ? ' + Match ID' : ''} columns.`;
       }
       if (fc.name === 'write_excel_range_or_formula') {
         return `Write data or formulas to ${a.rangeAddress || 'selected cells'}${sheet}.`;
@@ -9683,6 +9976,9 @@
       const heading = document.getElementById('atPickerHeading');
       if (!pop || !listEl) return;
 
+      if (prevHost && prevHost !== appState.officeHost && appState.sessionUnlockedTools instanceof Set) {
+        appState.sessionUnlockedTools.clear();
+      }
       const hostCfg = getHostLabelConfig();
       if (heading) {
         heading.innerHTML = `${escapeHtml(hostCfg.refHeading.replace(' (@)', ''))} (<span class="font-mono text-amber-300">@</span>)`;
@@ -9980,7 +10276,7 @@
             let res;
             try {
               const rawScoutRes = await executeExcelTool(fc);
-              res = capToolResultSize(fc.name, rawScoutRes, 5500);
+              res = capToolResultSize(fc.name, rawScoutRes, 3600);
             } catch (e) {
               res = { status: 'error', message: e.message };
             }
@@ -9997,7 +10293,7 @@
 
       if (!digestText) return null;
       return {
-        digestText: digestText.slice(0, 10000),
+        digestText: digestText.slice(0, 5500),
         liteModelId,
         scoutInr,
         scoutReads
@@ -10178,6 +10474,7 @@
         }
       }
 
+      const turnHistoryStartIdx = appState.conversationHistory.length;
       appState.conversationHistory.push({
         role: 'user',
         parts: finalUserPartsForStage2
@@ -10202,7 +10499,11 @@
             ? Math.min(rawUserCap, Number(routerDecision.thinkingBudget))
             : rawUserCap;
         }
-        const cfg = { temperature: isThinkingModel ? 0.7 : 0.2 };
+        const answerAllowance = isVisualReportGoal ? 6144 : 2560;
+        const cfg = {
+          temperature: isThinkingModel ? 0.7 : 0.2,
+          maxOutputTokens: Math.min(12288, (configuredThinkBudget > 0 ? configuredThinkBudget : 0) + answerAllowance)
+        };
         if (isThinkingModel && Number.isFinite(configuredThinkBudget) && configuredThinkBudget >= 0) {
           cfg.thinkingConfig = configuredThinkBudget > 0
             ? { thinkingBudget: configuredThinkBudget, includeThoughts: true }
@@ -10215,36 +10516,35 @@
         parts: [
           {
             text:
-              `You are a formal, token-frugal Microsoft ${appState.officeHost === 'Preview' ? 'Office' : appState.officeHost} Assistant operating inside an Office.js Task Pane.\n` +
+              `Token-frugal Microsoft ${appState.officeHost === 'Preview' ? 'Office' : appState.officeHost} Task Pane Assistant. Reply in ultra-concise bullets/tables (never narrate obvious tool steps).\n` +
               (appState.officeHost === 'Word'
-                ? 'MICROSOFT WORD OPERATING RULES:\n' +
-                  '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to change a specific clause, date, name, amount, or sentence in an existing document, ALWAYS use `word_find_and_replace` in-place. NEVER delete or rewrite the whole document unless explicitly asked.\n' +
-                  '2. GOAL-DRIVEN EXECUTIVE REPORTS: When asked to create a report, proposal, memo, or brief, use `word_build_executive_report` to assemble cover banner, metadata grid, KPI scorecards, structured tables, callouts, exact data charts (`chartSpec` via `column`/`bar`/`line`/`donut`/`pie`/`waterfall`), SmartArt diagrams (`diagramSpec` via `process`/`pillars`/`timeline`/`cycle`/`hub_spoke`/`comparison`), and optional AI editorial illustrations (`imagePrompt`). Always read connected `@workbook[sheet]` or attached files FIRST so every figure is grounded in real data!\n' +
-                  '3. STANDALONE CHARTS, SMARTART & AI IMAGES: Use `word_insert_chart_image` for data-accurate charts (zero AI image cost), `word_insert_smartart_diagram` for diagrams, and reserve `generate_and_insert_image` for conceptual/editorial illustrations (placed via `placement="AfterParagraph"` + `targetParagraphText`).\n' +
-                  '4. HANDLE AMBIGUITY INTERACTIVELY: If key details are ambiguous or missing, call `ask_user_clarification` with clear options.'
+                ? 'WORD RULES:\n' +
+                  '1. Surgical edits: use `word_find_and_replace`; new docs: `word_insert_formatted_html`.\n' +
+                  '2. Executive reports: use `word_build_executive_report` (charts via `chartSpec`, SmartArt via `diagramSpec`, AI visuals via `imagePrompt` after reading data/workbooks).\n' +
+                  '3. Charts/diagrams: prefer `word_insert_chart_image`/`word_insert_smartart_diagram` (0 AI cost); use `generate_and_insert_image` only for illustrations.\n' +
+                  '4. Ambiguous scope: call `ask_user_clarification`.'
                 : appState.officeHost === 'PowerPoint'
-                ? 'MICROSOFT POWERPOINT OPERATING RULES:\n' +
-                  '1. SURGICAL EDITS FIRST: Always inspect existing decks with `ppt_read_presentation` before modifying existing slides via `ppt_update_slide` or `ppt_insert_text_on_slide`.\n' +
-                  '2. EXECUTIVE SLIDE & DECK STUDIO: When creating executive slides or multi-slide decks, build 1 cohesive slide per call via `ppt_create_executive_slide` (`title_hero` cover -> `kpi_cards` summary -> `two_column_visual` / `chart_spotlight` / `table_with_insights` -> roadmap/SmartArt slide). Keep text concise so slides never overflow.\n' +
-                  '3. SMARTART, EXACT CHARTS & AI VISUALS: Use `ppt_insert_smartart_diagram` for native editable PowerPoint vector diagrams (`process`, `pillars`, `timeline`, `hub_spoke`, `comparison`, `cycle`), `ppt_insert_chart_image` for exact data charts (zero AI cost), and `generate_and_insert_image` for bespoke conceptual hero imagery (`aspectRatio="16:9"`).\n' +
-                  '4. Call `ask_user_clarification` when slide structure, theme, or content choices are ambiguous.'
+                ? 'POWERPOINT RULES:\n' +
+                  '1. Read slides first (`ppt_read_presentation`) before editing via `ppt_update_slide` or `ppt_insert_text_on_slide`.\n' +
+                  '2. Executive decks: build 1 slide per call via `ppt_create_executive_slide` (`title_hero`, `kpi_cards`, `two_column_visual`, `table_with_insights`, `chart_spotlight`). Keep text tight.\n' +
+                  '3. SmartArt/charts: use `ppt_insert_smartart_diagram` (native vectors) and `ppt_insert_chart_image` (0 AI cost); reserve `generate_and_insert_image` for editorial imagery.\n' +
+                  '4. Ambiguous layout: call `ask_user_clarification`.'
                 : appState.officeHost === 'Outlook'
-                ? 'MICROSOFT OUTLOOK OPERATING RULES:\n' +
-                  '1. ALWAYS READ FIRST: Call `outlook_read_email` first to inspect `mode` ("Compose" vs "Read") and the existing email/draft text.\n' +
-                  '2. SURGICAL DRAFT EDITS (Compose Mode): When the user asks to tweak, fix, or update part of an existing draft (dates, tone, numbers, a paragraph, or subject), ALWAYS call `outlook_patch_draft_text` with exact find/replace edits. NEVER prepend a second copy of the draft!\n' +
-                  '3. FULL DRAFT WRITE (Compose Mode): Use `outlook_update_draft(mode="ReplaceDraftBody")` ONLY when writing a fresh draft or completely rewriting an email — it cleanly replaces your draft while preserving any quoted reply thread below.\n' +
-                  '4. REPLYING FROM READ MODE: When `mode` is "Read", call `outlook_open_reply(bodyText, replyAll)` to open a native pre-filled Outlook Reply / Reply-All window.\n' +
-                  '5. HANDLE AMBIGUITY: Call `ask_user_clarification` if tone or direction is unclear.'
-                : 'EXCEL OPERATING RULES:\n' +
-                  '1. SURGICAL IN-PLACE EDITS FIRST: When the user asks to fix or change a specific formula, cell, header, or comment, update ONLY those exact target cells using `write_excel_range_or_formula` or `batch_write_excel_ranges`. NEVER delete/recreate the worksheet or rewrite unchanged rows.\n' +
-                  '2. @workbook[sheetname] & ATTACHED FILES: For another open/attached workbook call `read_external_workbook(workbookName, sheetName)`; for the current workbook call `read_excel_range(sheetName, rangeAddress)`. Otherwise call `audit_workbook` (includeAllSheetsData: false) once. Any attached PDF/Word/Image/Text files are provided directly in the conversation.\n' +
-                  '3. BATCH READS & EXECUTIVE VISUAL DASHBOARDS: When reviewing multiple sheets, call `read_multiple_sheets_compact(sheetNames=[...])` in ONE turn. When asked for an executive dashboard or visual report in Excel, use `excel_build_visual_dashboard` to generate a styled banner, formula-linked KPI cards, formatted summary table with DataBars, and 1–2 non-overlapping native charts; use `excel_insert_smartart_diagram` for process/pillar/timeline diagrams and `generate_and_insert_image` for bespoke illustrations.\n' +
-                  '4. LOCAL ITC & PIVOT TABLES: For GST ITC Books (+) vs GSTR-2B (-), call `reconcile_itc_books_vs_2b` directly. For PivotTable layout, Tabular form, Repeat All Item Labels, or Subtotals, ALWAYS use `create_pivot_table` or `configure_pivot_table` (never guess PivotField properties in custom JS).\n' +
-                  '5. COMPACT SCRIPT OUTPUTS & CLEAR CONCLUSION: Never dump giant raw arrays from `execute_custom_officejs`; finish with a concise executive summary in chat.')
+                ? 'OUTLOOK RULES:\n' +
+                  '1. Call `outlook_read_email` first (`mode`: Compose vs Read).\n' +
+                  '2. Small edits: `outlook_patch_draft_text`; full rewrite: `outlook_update_draft(mode="ReplaceDraftBody")`; Read reply: `outlook_open_reply`.\n' +
+                  '3. Unclear intent: call `ask_user_clarification`.'
+                : 'EXCEL RULES:\n' +
+                  '1. Surgical edits ONLY: update exact target cells/columns; NEVER overwrite full `usedRange.values` (wipes SUBTOTAL/SUMIF/TEXT formulas), NEVER change untouched columns or call `format_excel_range` unless requested. Read `formulas` before confirming formula state.\n' +
+                  '2. External/attached data -> `read_external_workbook`; range -> `read_excel_range`; otherwise call `audit_workbook` ONCE.\n' +
+                  '3. ITC Books vs 2B / Match IDs -> ALWAYS call `reconcile_itc_books_vs_2b` directly (`assignMatchIds:true` or `matchIdsOnly:true`).\n' +
+                  '4. Multi-sheet -> `read_multiple_sheets_compact`; Pivots -> `create_pivot_table`/`configure_pivot_table`; Dashboards -> `excel_build_visual_dashboard`/`excel_insert_smartart_diagram`.\n' +
+                  '5. Keep `execute_custom_officejs` column-targeted and return compact counts only.')
           }
         ]
       });
 
+      let didFoldCompletedExchange = false;
       try {
         while (turn < MAX_AGENT_TURNS) {
           turn++;
@@ -10421,7 +10721,7 @@
                   };
                 } else {
                   const rawResult = await executeExcelTool(fc);
-                  toolResult = capToolResultSize(fc.name, rawResult, 5500);
+                  toolResult = capToolResultSize(fc.name, rawResult, 3600);
                 }
               }
             } catch (toolErr) {
@@ -10477,8 +10777,8 @@
             parts: toolResponseParts
           });
 
-          // Threshold-gated mid-loop pruning: preserves prefix cache on lean turns, caps runaway loops!
-          if (estimateConversationToolChars() > 18000) {
+          // Threshold-gated mid-loop pruning: preserves prefix cache on normal multi-step runs, caps runaway loops!
+          if (estimateConversationToolChars() > 26000) {
             pruneHeavyToolDumpsInHistory(2);
           }
         }
@@ -10530,8 +10830,13 @@
           }
         }
 
-        // Prune bulky raw cell dumps from history after turn completes so the next question doesn't re-bill old sheet dumps!
-        pruneHeavyToolDumpsInHistory();
+        // Fold finished exchange (strips dead JS code, bulky 25-row previews & thought signatures) while enforcing sliding budget!
+        if (lastTurnHadFinalText && turn < MAX_AGENT_TURNS) {
+          foldCompletedExchangeInHistory(turnHistoryStartIdx);
+          didFoldCompletedExchange = true;
+        } else {
+          pruneHeavyToolDumpsInHistory(1);
+        }
       } catch (err) {
         const isAborted = err.name === 'AbortError';
         // Preserve all completed steps in memory instead of wiping progress!
@@ -10564,7 +10869,9 @@
         for (const wbName of pendingWbNames) {
           delete appState.externalWorkbooks[wbName];
         }
-        pruneHeavyToolDumpsInHistory(0);
+        if (!didFoldCompletedExchange) {
+          pruneHeavyToolDumpsInHistory(1);
+        }
         stopContinuousThinkingFeedback();
         statusInd.textContent = 'Ready';
         sendBtn.disabled = false;
@@ -11186,6 +11493,7 @@
 
     function applyDetectedOfficeHost(hostVal) {
       const hostBadge = document.getElementById('hostBadge');
+      const prevHost = appState.officeHost;
       const HT = (window.Office && window.Office.HostType) || {};
       let resolved = hostVal || (window.Office && window.Office.context && window.Office.context.host) || null;
 
@@ -11225,6 +11533,9 @@
           hostBadge.textContent = 'Outlook';
           hostBadge.className = 'text-[9px] font-medium px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-500/40 shrink-0';
         }
+      }
+      if (prevHost && prevHost !== appState.officeHost && appState.sessionUnlockedTools instanceof Set) {
+        appState.sessionUnlockedTools.clear();
       }
       const hostCfg = getHostLabelConfig();
       const undoBtn = document.getElementById('undoLastAiBtn');
