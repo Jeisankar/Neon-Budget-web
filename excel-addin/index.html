@@ -954,6 +954,7 @@
       CONFIRM_EDITS: 'neon_excel_confirm_edits_v1',
       CHAT_SESSIONS: 'neon_excel_chat_sessions_v1',
       CROSS_WORKBOOK_BRIDGE: 'neon_excel_cross_workbook_bridge_v1',
+      CROSS_WORKBOOK_RPC: 'neon_excel_cross_workbook_rpc_v1',
       ROUTER_TIERS: 'neon_office_router_tiers_v1'
     };
 
@@ -1401,8 +1402,161 @@
     }
 
     const LIVE_WORKBOOK_TTL_MS = 35000;
+    const HUB_DISK_ROW_CAP = 1500;
+    const HUB_DISK_CELL_BUDGET = 45000;
+    const HUB_CHANNEL_HEARTBEAT_CAP = 8000;
+    const HUB_ONDEMAND_ROW_CAP = 25000;
+    const HUB_RPC_CHUNK_ROWS = 3000;
+    const pendingSheetRpcRequests = new Map();
+    const pendingSheetChunks = new Map();
     let workbookHeartbeatTimer = null;
     let crossWorkbookChannel = null;
+
+    function estimateSheetDiskCap(values, columnCount) {
+      if (!Array.isArray(values)) return 0;
+      const cols = Math.max(1, Number(columnCount) || (values[0] ? values[0].length : 1));
+      return Math.min(HUB_DISK_ROW_CAP, Math.max(250, Math.floor(HUB_DISK_CELL_BUDGET / cols)));
+    }
+
+    function mergeExternalSheetEntry(targetSheets, sName, incoming, wbTimestampMs = Date.now()) {
+      if (!sName || !incoming) return;
+      const existing = targetSheets[sName];
+      const incRows = Array.isArray(incoming.values) ? incoming.values.length : 0;
+      const exRows = existing && Array.isArray(existing.values) ? existing.values.length : 0;
+      const exTime = (existing && existing.fetchedAtMs) || 0;
+      // Never let a truncated disk snapshot downgrade a fuller RAM/RPC sheet
+      if (existing && exRows > incRows && (incoming.truncated || wbTimestampMs <= exTime + 15000)) {
+        return;
+      }
+      targetSheets[sName] = {
+        ...incoming,
+        fetchedAtMs: incoming.fetchedAtMs || wbTimestampMs
+      };
+    }
+
+    function resolvePendingSheetRpc(msg) {
+      if (!msg || !msg.requestId) return;
+      if (msg.error) {
+        const waiter = pendingSheetRpcRequests.get(msg.requestId);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          pendingSheetRpcRequests.delete(msg.requestId);
+          pendingSheetChunks.delete(msg.requestId);
+          waiter.resolve({ error: msg.error });
+        }
+        return;
+      }
+      let bucket = pendingSheetChunks.get(msg.requestId);
+      if (!bucket) {
+        bucket = {
+          workbookName: msg.workbookName,
+          sheetName: msg.sheetName,
+          rowCount: msg.rowCount,
+          columnCount: msg.columnCount,
+          totalChunks: Math.max(1, Number(msg.totalChunks) || 1),
+          chunks: new Map(),
+          receivedCount: 0
+        };
+        pendingSheetChunks.set(msg.requestId, bucket);
+      }
+      const cIdx = Number(msg.chunkIndex) || 0;
+      if (!bucket.chunks.has(cIdx)) {
+        bucket.chunks.set(cIdx, Array.isArray(msg.values) ? msg.values : []);
+        bucket.receivedCount++;
+      }
+      if (bucket.receivedCount >= bucket.totalChunks) {
+        const mergedValues = [];
+        for (let i = 0; i < bucket.totalChunks; i++) {
+          const part = bucket.chunks.get(i) || [];
+          for (let r = 0; r < part.length; r++) mergedValues.push(part[r]);
+        }
+        pendingSheetChunks.delete(msg.requestId);
+        const wb = appState.externalWorkbooks[bucket.workbookName] || {
+          workbookName: bucket.workbookName,
+          source: 'Open Excel',
+          updatedAt: new Date().toLocaleTimeString(),
+          lastHeartbeatMs: Date.now(),
+          sheets: {}
+        };
+        wb.sheets = wb.sheets || {};
+        wb.sheets[bucket.sheetName] = {
+          rowCount: bucket.rowCount || mergedValues.length,
+          columnCount: bucket.columnCount || (mergedValues[0] ? mergedValues[0].length : 0),
+          values: mergedValues,
+          truncated: mergedValues.length < (bucket.rowCount || mergedValues.length),
+          fetchedAtMs: Date.now()
+        };
+        wb.lastHeartbeatMs = Date.now();
+        appState.externalWorkbooks[bucket.workbookName] = wb;
+
+        const waiter = pendingSheetRpcRequests.get(msg.requestId);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          pendingSheetRpcRequests.delete(msg.requestId);
+          waiter.resolve(wb);
+        }
+      }
+    }
+
+    async function serveSheetDataRpcRequest(msg) {
+      if (!appState.isExcelHost || !window.Excel || typeof window.Excel.run !== 'function') return;
+      const reqId = msg.requestId;
+      const requestedSheet = String(msg.sheetName || '').trim();
+      const maxRows = Math.min(HUB_ONDEMAND_ROW_CAP, Math.max(400, Number(msg.maxRows) || HUB_ONDEMAND_ROW_CAP));
+      try {
+        const result = await window.Excel.run(async (context) => {
+          const allSheets = context.workbook.worksheets;
+          const activeSheet = allSheets.getActiveWorksheet();
+          const targetSheet = await resolveWorksheetInExcel(context, allSheets, requestedSheet, activeSheet);
+          const ur = targetSheet.getUsedRangeOrNullObject();
+          ur.load(['isNullObject', 'values', 'rowCount', 'columnCount']);
+          await context.sync();
+          if (ur.isNullObject || !Array.isArray(ur.values)) {
+            return { sheetName: targetSheet.name, rowCount: 0, columnCount: 0, values: [] };
+          }
+          return {
+            sheetName: targetSheet.name,
+            rowCount: ur.rowCount,
+            columnCount: ur.columnCount,
+            values: ur.values.slice(0, maxRows)
+          };
+        });
+        const totalRowsToSend = result.values.length;
+        const totalChunks = Math.max(1, Math.ceil(totalRowsToSend / HUB_RPC_CHUNK_ROWS));
+        for (let ci = 0; ci < totalChunks; ci++) {
+          const slice = result.values.slice(ci * HUB_RPC_CHUNK_ROWS, (ci + 1) * HUB_RPC_CHUNK_ROWS);
+          const packet = {
+            type: 'SHEET_DATA_RESPONSE',
+            requestId: reqId,
+            workbookName: appState.currentWorkbookName,
+            sheetName: result.sheetName,
+            rowCount: result.rowCount,
+            columnCount: result.columnCount,
+            chunkIndex: ci,
+            totalChunks,
+            values: slice
+          };
+          if (crossWorkbookChannel) {
+            try { crossWorkbookChannel.postMessage(packet); } catch (_) {}
+          }
+          if (totalChunks === 1 && totalRowsToSend <= HUB_DISK_ROW_CAP && reqId) {
+            safeStorageSet(STORAGE_KEYS.CROSS_WORKBOOK_RPC, packet);
+          }
+        }
+      } catch (err) {
+        const errPkt = {
+          type: 'SHEET_DATA_RESPONSE',
+          requestId: reqId,
+          workbookName: appState.currentWorkbookName,
+          sheetName: requestedSheet,
+          error: err.message || 'Failed to read requested sheet.'
+        };
+        if (crossWorkbookChannel) {
+          try { crossWorkbookChannel.postMessage(errPkt); } catch (_) {}
+        }
+      }
+    }
+
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         crossWorkbookChannel = new BroadcastChannel('neon_excel_multi_workbook_bus_v1');
@@ -1413,7 +1567,15 @@
             return;
           }
           if (msg.type === 'REQUEST_SHEET_DATA' && appState.isExcelHost && msg.workbookName === appState.currentWorkbookName && msg.sheetName) {
-            broadcastCurrentWorkbookSnapshot(msg.sheetName);
+            if (msg.requestId) {
+              serveSheetDataRpcRequest(msg);
+            } else {
+              broadcastCurrentWorkbookSnapshot(msg.sheetName);
+            }
+            return;
+          }
+          if (msg.type === 'SHEET_DATA_RESPONSE') {
+            resolvePendingSheetRpc(msg);
             return;
           }
           if (msg.type === 'WORKBOOK_CLOSED' && msg.workbookName) {
@@ -1425,14 +1587,18 @@
           }
           if (msg.type === 'WORKBOOK_SNAPSHOT' && msg.workbookName && msg.workbookName !== appState.currentWorkbookName) {
             const prev = appState.externalWorkbooks[msg.workbookName] || {};
+            const mergedSheets = { ...(prev.sheets || {}) };
+            Object.keys(msg.sheets || {}).forEach((sKey) => {
+              mergeExternalSheetEntry(mergedSheets, sKey, msg.sheets[sKey], msg.lastHeartbeatMs || Date.now());
+            });
             appState.externalWorkbooks[msg.workbookName] = {
               workbookName: msg.workbookName,
               source: 'Open Excel',
               updatedAt: msg.updatedAt,
               lastHeartbeatMs: msg.lastHeartbeatMs || Date.now(),
               activeSheetName: msg.activeSheetName || '',
-              sheetNames: Array.isArray(msg.sheetNames) ? msg.sheetNames : Object.keys(msg.sheets || {}),
-              sheets: { ...(prev.sheets || {}), ...(msg.sheets || {}) }
+              sheetNames: Array.isArray(msg.sheetNames) ? msg.sheetNames : Object.keys(mergedSheets),
+              sheets: mergedSheets
             };
             renderConnectedWorkbooksStrip();
           }
@@ -1441,6 +1607,21 @@
     } catch (err) {
       // Ignore if BroadcastChannel is restricted
     }
+
+    try {
+      window.addEventListener('storage', (ev) => {
+        if (ev.key === STORAGE_KEYS.CROSS_WORKBOOK_RPC && ev.newValue) {
+          try {
+            const msg = JSON.parse(ev.newValue);
+            if (msg && msg.type === 'REQUEST_SHEET_DATA' && appState.isExcelHost && msg.workbookName === appState.currentWorkbookName) {
+              serveSheetDataRpcRequest(msg);
+            } else if (msg && msg.type === 'SHEET_DATA_RESPONSE') {
+              resolvePendingSheetRpc(msg);
+            }
+          } catch (_) {}
+        }
+      });
+    } catch (_) {}
 
     function loadSharedWorkbookBridge() {
       const now = Date.now();
@@ -1465,7 +1646,20 @@
           return;
         }
         if (wbName !== appState.currentWorkbookName) {
-          appState.externalWorkbooks[wbName] = entry;
+          const prevRam = appState.externalWorkbooks[wbName];
+          const mergedSheets = {};
+          if (prevRam && prevRam.sheets) {
+            Object.keys(prevRam.sheets).forEach((sKey) => {
+              mergedSheets[sKey] = prevRam.sheets[sKey];
+            });
+          }
+          Object.keys(entry.sheets || {}).forEach((sKey) => {
+            mergeExternalSheetEntry(mergedSheets, sKey, entry.sheets[sKey], entry.lastHeartbeatMs || now);
+          });
+          appState.externalWorkbooks[wbName] = {
+            ...entry,
+            sheets: mergedSheets
+          };
         }
       });
 
@@ -1502,38 +1696,129 @@
           appState.workbookSheetNames = allSheets.items.map(s => s.name);
 
           const bridge = safeStorageGet(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, {});
-          const prevSheets = (bridge[appState.currentWorkbookName] && bridge[appState.currentWorkbookName].sheets) || {};
-          const serializedSheets = { ...prevSheets };
+          const prevDiskSheets = (bridge[appState.currentWorkbookName] && bridge[appState.currentWorkbookName].sheets) || {};
+          const diskSheets = { ...prevDiskSheets };
+          const channelSheets = { ...prevDiskSheets };
+          const nowMs = Date.now();
+
           if (!ur.isNullObject && Array.isArray(ur.values)) {
-            serializedSheets[sheetToRead.name] = {
+            const diskCap = estimateSheetDiskCap(ur.values, ur.columnCount);
+            diskSheets[sheetToRead.name] = {
               rowCount: ur.rowCount,
               columnCount: ur.columnCount,
-              values: ur.values.slice(0, 400)
+              values: ur.values.slice(0, diskCap),
+              truncated: ur.values.length > diskCap,
+              fetchedAtMs: nowMs
+            };
+            channelSheets[sheetToRead.name] = {
+              rowCount: ur.rowCount,
+              columnCount: ur.columnCount,
+              values: ur.values.slice(0, HUB_CHANNEL_HEARTBEAT_CAP),
+              truncated: ur.values.length > HUB_CHANNEL_HEARTBEAT_CAP,
+              fetchedAtMs: nowMs
             };
           }
 
-          const payload = {
+          const basePayload = {
             type: 'WORKBOOK_SNAPSHOT',
             workbookName: appState.currentWorkbookName,
             source: 'Open Excel',
             updatedAt: new Date().toLocaleTimeString(),
-            lastHeartbeatMs: Date.now(),
+            lastHeartbeatMs: nowMs,
             activeSheetName: activeSheet.name,
-            sheetNames: appState.workbookSheetNames,
-            sheets: serializedSheets
+            sheetNames: appState.workbookSheetNames
           };
 
-          bridge[appState.currentWorkbookName] = payload;
+          bridge[appState.currentWorkbookName] = { ...basePayload, sheets: diskSheets };
           safeStorageSet(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, bridge);
 
           if (crossWorkbookChannel) {
-            crossWorkbookChannel.postMessage(payload);
+            try {
+              crossWorkbookChannel.postMessage({ ...basePayload, sheets: channelSheets });
+            } catch (_) {
+              crossWorkbookChannel.postMessage({ ...basePayload, sheets: diskSheets });
+            }
           }
           loadSharedWorkbookBridge();
         });
       } catch (err) {
         // Ignore background sync errors
       }
+    }
+
+    async function ensureExternalSheetLoaded(workbookName, requestedSheetName = '', minRowNeeded = Infinity) {
+      loadSharedWorkbookBridge();
+      let matchedWb = findExternalWorkbookMatch(workbookName);
+      if (!matchedWb) return null;
+
+      if (String(matchedWb.source || '').startsWith('Attached ')) {
+        return matchedWb;
+      }
+
+      const sheetKeys = Object.keys(matchedWb.sheets || {});
+      const advertisedNames = Array.isArray(matchedWb.sheetNames) && matchedWb.sheetNames.length
+        ? matchedWb.sheetNames
+        : sheetKeys;
+      const targetName =
+        (requestedSheetName && sheetKeys.find(s => s.toLowerCase() === requestedSheetName.toLowerCase())) ||
+        (requestedSheetName && advertisedNames.find(s => s.toLowerCase() === requestedSheetName.toLowerCase())) ||
+        sheetKeys[0] ||
+        matchedWb.activeSheetName ||
+        requestedSheetName;
+
+      const sheetObj = targetName && matchedWb.sheets ? matchedWb.sheets[targetName] : null;
+      const haveRows = sheetObj && Array.isArray(sheetObj.values) ? sheetObj.values.length : 0;
+      const totalRows = sheetObj && sheetObj.rowCount ? sheetObj.rowCount : haveRows;
+      const goalRows = Number.isFinite(minRowNeeded) ? Math.min(totalRows || minRowNeeded, minRowNeeded) : totalRows;
+
+      if (sheetObj && !sheetObj.truncated && haveRows >= totalRows && haveRows >= goalRows) {
+        return matchedWb;
+      }
+      if (sheetObj && haveRows >= goalRows && Number.isFinite(minRowNeeded)) {
+        return matchedWb;
+      }
+
+      // Layer 1 & 2: Request full/up-to-25K rows on-demand from the open source Excel task pane via BroadcastChannel / Storage RPC
+      if (targetName) {
+        const reqId = `rpc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const rpcPayload = {
+          type: 'REQUEST_SHEET_DATA',
+          requestId: reqId,
+          workbookName: matchedWb.workbookName,
+          sheetName: targetName,
+          maxRows: HUB_ONDEMAND_ROW_CAP
+        };
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            pendingSheetRpcRequests.delete(reqId);
+            resolve(null);
+          }, 2400);
+          pendingSheetRpcRequests.set(reqId, { resolve, timer });
+          if (crossWorkbookChannel) {
+            try { crossWorkbookChannel.postMessage(rpcPayload); } catch (_) {}
+          }
+          safeStorageSet(STORAGE_KEYS.CROSS_WORKBOOK_RPC, rpcPayload);
+        });
+        matchedWb = findExternalWorkbookMatch(workbookName) || matchedWb;
+      }
+
+      // Layer 3: If RPC didn't fill remaining rows (e.g. second add-in closed/isolated), pull tail rows via native Excel external formula link
+      const postRpcSheet = targetName && matchedWb.sheets ? matchedWb.sheets[targetName] : null;
+      const postHave = postRpcSheet && Array.isArray(postRpcSheet.values) ? postRpcSheet.values.length : 0;
+      const postTotal = postRpcSheet && postRpcSheet.rowCount ? postRpcSheet.rowCount : postHave;
+      const neededAfterRpc = Number.isFinite(minRowNeeded) ? Math.min(postTotal || minRowNeeded, minRowNeeded) : postTotal;
+      if (appState.isExcelHost && postRpcSheet && postHave < neededAfterRpc && typeof tryFetchExternalMatrixViaFormulaLink === 'function') {
+        const colCount = Math.min(40, Math.max(1, Number(postRpcSheet.columnCount) || 26));
+        const endRow0 = Math.min(neededAfterRpc - 1, postHave + 1999);
+        const tailMatrix = await tryFetchExternalMatrixViaFormulaLink(matchedWb.workbookName, targetName, postHave, endRow0, 0, colCount - 1);
+        if (Array.isArray(tailMatrix) && tailMatrix.length > 0) {
+          postRpcSheet.values = [...(postRpcSheet.values || []), ...tailMatrix];
+          postRpcSheet.truncated = postRpcSheet.values.length < postTotal;
+          postRpcSheet.fetchedAtMs = Date.now();
+        }
+      }
+
+      return findExternalWorkbookMatch(workbookName) || matchedWb;
     }
 
     function startWorkbookLiveHeartbeat() {
@@ -3494,14 +3779,15 @@
       return partial ? appState.externalWorkbooks[partial] : null;
     }
 
-    async function tryReadOpenExcelWorkbookViaFormulaLink(workbookName, sheetName = 'Sheet1', rangeAddr = 'A1:K35') {
+    async function tryFetchExternalMatrixViaFormulaLink(workbookName, sheetName = 'Sheet1', startRow0 = 0, endRow0 = 59, startCol0 = 0, endCol0 = 17) {
       if (!appState.isExcelHost || !window.Excel || typeof window.Excel.run !== 'function') {
         return null;
       }
       const fileWithExt = /\.(xlsx|xls|xlsm|xlsb)$/i.test(workbookName) ? workbookName : `${workbookName}.xlsx`;
-      const coords = parseA1Range(rangeAddr);
-      const rowCount = Math.min(60, Math.max(1, coords.endRow - coords.startRow + 1));
-      const colCount = Math.min(18, Math.max(1, coords.endCol - coords.startCol + 1));
+      const safeSheet = String(sheetName || 'Sheet1').replace(/'/g, "''");
+      const totalRowsReq = Math.min(2500, Math.max(1, endRow0 - startRow0 + 1));
+      const colCount = Math.min(40, Math.max(1, endCol0 - startCol0 + 1));
+      const CHUNK_ROWS = 200;
 
       try {
         return await window.Excel.run(async (context) => {
@@ -3509,47 +3795,75 @@
           let probeSheet = context.workbook.worksheets.getItemOrNullObject(tempSheetName);
           probeSheet.load('isNullObject');
           await context.sync();
-
           if (probeSheet.isNullObject) {
             probeSheet = context.workbook.worksheets.add(tempSheetName);
           }
 
-          const formulaMatrix = [];
-          for (let r = coords.startRow; r < coords.startRow + rowCount; r++) {
-            const fRow = [];
-            for (let c = coords.startCol; c < coords.startCol + colCount; c++) {
-              const cellRef = `${indexToColLetter(c)}${r + 1}`;
-              fRow.push(`='[${fileWithExt}]${sheetName}'!${cellRef}`);
+          const allRows = [];
+          for (let offset = 0; offset < totalRowsReq; offset += CHUNK_ROWS) {
+            const batchRows = Math.min(CHUNK_ROWS, totalRowsReq - offset);
+            const rBase = startRow0 + offset;
+            const formulaMatrix = [];
+            for (let r = 0; r < batchRows; r++) {
+              const fRow = [];
+              for (let c = 0; c < colCount; c++) {
+                const cellRef = `${indexToColLetter(startCol0 + c)}${rBase + r + 1}`;
+                fRow.push(`='[${fileWithExt}]${safeSheet}'!${cellRef}`);
+              }
+              formulaMatrix.push(fRow);
             }
-            formulaMatrix.push(fRow);
+            const targetAddr = `A1:${indexToColLetter(colCount - 1)}${batchRows}`;
+            const probeRange = probeSheet.getRange(targetAddr);
+            probeRange.clear();
+            probeRange.formulas = formulaMatrix;
+            probeSheet.calculate();
+            probeRange.load('values');
+            await context.sync();
+
+            const vals = probeRange.values || [];
+            const hasValidCell = vals.some(row => (row || []).some(v => v !== '' && v !== null && !/^#(REF|NAME|VALUE)!/i.test(String(v))));
+            const allRefError = vals.length > 0 && vals.every(row => (row || []).every(v => /^#(REF|NAME)!/i.test(String(v || ''))));
+            if (allRefError || (!hasValidCell && offset === 0)) {
+              probeSheet.delete();
+              await context.sync();
+              return null;
+            }
+            for (const row of vals) {
+              allRows.push((row || []).map(v => (/^#(REF|NAME|VALUE)!/i.test(String(v || '')) ? '' : v)));
+            }
           }
 
-          const targetAddr = `A1:${indexToColLetter(colCount - 1)}${rowCount}`;
-          const probeRange = probeSheet.getRange(targetAddr);
-          probeRange.formulas = formulaMatrix;
-          probeSheet.calculate();
-          probeRange.load('values');
-          await context.sync();
-
-          const readValues = probeRange.values;
           probeSheet.delete();
           await context.sync();
-
-          const firstCell = readValues[0] && readValues[0][0];
-          if (typeof firstCell === 'string' && /^#(REF|NAME|VALUE)!/i.test(firstCell)) {
-            return null;
-          }
-          return {
-            status: 'resolved_via_excel_external_formula_link',
-            workbookName: fileWithExt,
-            sheetName,
-            rangeAddress: rangeAddr,
-            compactRows: buildCompactSheetRowsRepresentation(readValues, null, 80)
-          };
+          return allRows;
         });
       } catch (err) {
         return null;
       }
+    }
+
+    async function tryReadOpenExcelWorkbookViaFormulaLink(workbookName, sheetName = 'Sheet1', rangeAddr = 'A1:K35') {
+      const coords = parseA1Range(rangeAddr);
+      const endRowClamped = coords.startRow + Math.min(200, Math.max(1, coords.endRow - coords.startRow + 1)) - 1;
+      const endColClamped = coords.startCol + Math.min(36, Math.max(1, coords.endCol - coords.startCol + 1)) - 1;
+      const readValues = await tryFetchExternalMatrixViaFormulaLink(
+        workbookName,
+        sheetName,
+        coords.startRow,
+        endRowClamped,
+        coords.startCol,
+        endColClamped
+      );
+      if (!readValues) return null;
+      const fileWithExt = /\.(xlsx|xls|xlsm|xlsb)$/i.test(workbookName) ? workbookName : `${workbookName}.xlsx`;
+      return {
+        status: 'resolved_via_excel_external_formula_link',
+        workbookName: fileWithExt,
+        sheetName,
+        rangeAddress: rangeAddr,
+        rowCountReturned: readValues.length,
+        compactRows: buildCompactSheetRowsRepresentation(readValues, null, Math.max(120, readValues.length), coords.startRow + 1, coords.startCol)
+      };
     }
 
     /*************************************************************************
@@ -6124,9 +6438,13 @@
           const wb = appState.externalWorkbooks[wbKey];
           const sheetSummaries = Object.keys(wb.sheets || {}).map((sName) => {
             const s = wb.sheets[sName];
+            const synced = (s.values && s.values.length) || 0;
+            const total = s.rowCount || synced;
             return {
               sheetName: sName,
-              dimensions: `${s.rowCount || 0}x${s.columnCount || 0}`,
+              dimensions: `${total}x${s.columnCount || 0}`,
+              syncedRows: synced,
+              isPartialSync: total > synced,
               headersRow1: (s.values && s.values[0]) || []
             };
           });
@@ -6134,6 +6452,7 @@
             workbookName: wb.workbookName || wbKey,
             source: wb.source,
             updatedAt: wb.updatedAt,
+            allSheetNames: wb.sheetNames || Object.keys(wb.sheets || {}),
             sheets: sheetSummaries
           };
         });
@@ -6145,14 +6464,9 @@
       }
 
       if (name === 'read_external_workbook') {
-        loadSharedWorkbookBridge();
-        let matchedWb = findExternalWorkbookMatch(args.workbookName);
-        if (matchedWb && crossWorkbookChannel && args.sheetName && (!matchedWb.sheets || !matchedWb.sheets[args.sheetName])) {
-          crossWorkbookChannel.postMessage({ type: 'REQUEST_SHEET_DATA', workbookName: matchedWb.workbookName, sheetName: args.sheetName });
-          await new Promise(r => setTimeout(r, 650));
-          loadSharedWorkbookBridge();
-          matchedWb = findExternalWorkbookMatch(args.workbookName);
-        }
+        const coords = args.rangeAddress ? parseA1Range(args.rangeAddress) : null;
+        const neededEndRow = coords ? (coords.endRow + 1) : 120;
+        const matchedWb = await ensureExternalSheetLoaded(args.workbookName, args.sheetName, neededEndRow);
         if (matchedWb && matchedWb.sheets) {
           const sheetNames = Object.keys(matchedWb.sheets);
           const targetSheetName =
@@ -6160,11 +6474,30 @@
             sheetNames[0];
           const sheetObj = matchedWb.sheets[targetSheetName];
           if (!sheetObj) {
+            const linkProbe = await tryReadOpenExcelWorkbookViaFormulaLink(
+              matchedWb.workbookName || args.workbookName,
+              args.sheetName || 'Sheet1',
+              args.rangeAddress || 'A1:P50'
+            );
+            if (linkProbe) return linkProbe;
             return { error: `Worksheet "${args.sheetName}" not found in ${matchedWb.workbookName}. Available sheets: ${sheetNames.join(', ')}` };
           }
-          let rows = sheetObj.values || [];
-          if (args.rangeAddress) {
-            const coords = parseA1Range(args.rangeAddress);
+          const fullValues = sheetObj.values || [];
+          const totalRowsInSheet = sheetObj.rowCount || fullValues.length;
+          if (coords && coords.startRow >= fullValues.length && appState.isExcelHost) {
+            const tailProbe = await tryReadOpenExcelWorkbookViaFormulaLink(
+              matchedWb.workbookName || args.workbookName,
+              targetSheetName,
+              args.rangeAddress
+            );
+            if (tailProbe) return tailProbe;
+          }
+          let rows = fullValues;
+          let startRowNum = 1;
+          let startColIdx = 0;
+          if (coords) {
+            startRowNum = coords.startRow + 1;
+            startColIdx = coords.startCol;
             rows = rows
               .slice(coords.startRow, coords.endRow + 1)
               .map(r => (r || []).slice(coords.startCol, coords.endCol + 1));
@@ -6175,10 +6508,13 @@
             status: 'read_from_multi_workbook_hub',
             workbookName: matchedWb.workbookName,
             source: matchedWb.source,
-            availableSheets: sheetNames,
+            availableSheets: matchedWb.sheetNames || sheetNames,
             sheetRead: targetSheetName,
+            totalRowsInSheet,
+            cachedRowsAvailable: fullValues.length,
+            isPartialSnapshot: fullValues.length < totalRowsInSheet,
             rowCountReturned: rows.length,
-            compactRows: buildCompactSheetRowsRepresentation(rows, null, 100)
+            compactRows: buildCompactSheetRowsRepresentation(rows, null, 150, startRowNum, startColIdx)
           };
         }
 
@@ -6195,12 +6531,12 @@
           status: 'external_workbook_needs_attachment_or_sync',
           requestedWorkbook: args.workbookName,
           currentlyConnectedWorkbooks: Object.keys(appState.externalWorkbooks),
-          actionRequired: `Click the "📎" button below the chat box to attach "${args.workbookName}" (or drag & drop it onto the sidebar).`
+          actionRequired: `Click the "📎" button below the chat box to attach "${args.workbookName}" (or keep its AI Assistant sidebar open).`
         };
       }
 
       if (name === 'import_external_sheet') {
-        const matchedWb = findExternalWorkbookMatch(args.workbookName);
+        const matchedWb = await ensureExternalSheetLoaded(args.workbookName, args.sourceSheetName, Infinity);
         if (!matchedWb || !matchedWb.sheets) {
           return {
             error: `Workbook "${args.workbookName}" is not attached yet. Click "📎" below the chat box to attach it.`
@@ -6210,35 +6546,48 @@
         const srcName =
           (args.sourceSheetName && sheetNames.find(s => s.toLowerCase() === args.sourceSheetName.toLowerCase())) ||
           sheetNames[0];
-        const rows = (matchedWb.sheets[srcName] && matchedWb.sheets[srcName].values) || [];
+        const sheetObj = matchedWb.sheets[srcName];
+        const rows = (sheetObj && sheetObj.values) || [];
         if (!rows.length) {
           return { error: `Sheet "${srcName}" in "${matchedWb.workbookName}" is empty.` };
         }
-        const maxCols = rows.reduce((m, r) => Math.max(m, (r || []).length), 1);
+        const sourceTotalRows = (sheetObj && sheetObj.rowCount) || rows.length;
+        const maxCols = Math.max((sheetObj && sheetObj.columnCount) || 1, rows.reduce((m, r) => Math.max(m, (r || []).length), 1));
         const normalizedRows = rows.map(r => {
-          const copy = Array.isArray(r) ? r.map(c => (c === null || c === undefined ? '' : String(c))) : [''];
+          const copy = Array.isArray(r)
+            ? r.map(c => (typeof c === 'number' || typeof c === 'boolean' ? c : (c === null || c === undefined ? '' : String(c))))
+            : [''];
           while (copy.length < maxCols) copy.push('');
           return copy;
         });
         const destSheetName = (args.targetSheetName || srcName || 'Imported_Sheet').slice(0, 30);
-        const rangeAddr = `A1:${indexToColLetter(maxCols - 1)}${normalizedRows.length}`;
+        const endColLet = indexToColLetter(maxCols - 1);
 
         await executeExcelTool({ name: 'manage_worksheet', args: { action: 'create', sheetName: destSheetName } });
-        await executeExcelTool({
-          name: 'write_excel_range_or_formula',
-          args: { sheetName: destSheetName, rangeAddress: rangeAddr, valuesOrFormulas: normalizedRows }
-        });
+        const WRITE_CHUNK = 1500;
+        for (let rStart = 0; rStart < normalizedRows.length; rStart += WRITE_CHUNK) {
+          const chunk = normalizedRows.slice(rStart, rStart + WRITE_CHUNK);
+          const chunkAddr = `A${rStart + 1}:${endColLet}${rStart + chunk.length}`;
+          await executeExcelTool({
+            name: 'write_excel_range_or_formula',
+            args: { sheetName: destSheetName, rangeAddress: chunkAddr, valuesOrFormulas: chunk }
+          });
+        }
 
+        const isComplete = normalizedRows.length >= sourceTotalRows;
         return {
           status: 'imported_external_sheet_into_active_workbook',
           sourceWorkbook: matchedWb.workbookName,
           sourceSheet: srcName,
           importedSheetName: destSheetName,
-          dimensionsWritten: `${normalizedRows.length}x${maxCols}`
+          sourceTotalRows,
+          dimensionsWritten: `${normalizedRows.length}x${maxCols}`,
+          isComplete,
+          ...(isComplete ? {} : { warning: `Only ${normalizedRows.length} of ${sourceTotalRows} rows were available from the cached snapshot. Attach the workbook with 📎 or keep its AI sidebar active to fetch remaining rows.` })
         };
       }
 
-      const readRawMatrixFromWorkbook = async (workbookName = 'ACTIVE', sheetName = '', rangeAddr = 'A1:M120') => {
+      const readRawMatrixFromWorkbook = async (workbookName = 'ACTIVE', sheetName = '', rangeAddr = '') => {
         if (/^active$/i.test(workbookName || 'ACTIVE')) {
           if (appState.isExcelHost && window.Excel && typeof window.Excel.run === 'function') {
             return await window.Excel.run(async (context) => {
@@ -6256,13 +6605,12 @@
           }
           return { values: virtualSheet.values || [], formulas: virtualSheet.formulas || [] };
         }
-        loadSharedWorkbookBridge();
-        const matchedWb = findExternalWorkbookMatch(workbookName);
+        const matchedWb = await ensureExternalSheetLoaded(workbookName, sheetName, Infinity);
         if (matchedWb && matchedWb.sheets) {
           const sNames = Object.keys(matchedWb.sheets);
           const target = (sheetName && sNames.find(s => s.toLowerCase() === sheetName.toLowerCase())) || sNames[0];
           const sObj = matchedWb.sheets[target];
-          return { values: (sObj && sObj.values ? sObj.values.slice(0, 250) : []), formulas: [] };
+          return { values: (sObj && sObj.values ? sObj.values : []), formulas: [] };
         }
         return { error: `External workbook "${workbookName}" is not attached or open in Live Sync.` };
       };
