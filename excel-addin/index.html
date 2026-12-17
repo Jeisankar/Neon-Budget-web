@@ -467,10 +467,11 @@
                 type="button"
                 data-comp-key="insertRange"
                 data-comp-label="📍 Selected range"
-                title="Insert currently selected cell range"
-                class="w-6 h-6 rounded-md bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-700 text-[11px] text-slate-300 hover:text-amber-300 flex items-center justify-center shrink-0 transition"
+                title="Live active cell/range (click to insert into prompt)"
+                class="px-1.5 h-6 min-w-[24px] rounded-md bg-obsidian-900 hover:bg-obsidian-800 border border-obsidian-700 text-[11px] text-slate-300 hover:text-amber-300 flex items-center justify-center gap-1 shrink-0 transition"
               >
-                📍
+                <span>📍</span>
+                <span id="liveActiveCellLabel" class="hidden max-w-[96px] truncate font-mono text-[9.5px] text-amber-300"></span>
               </button>
             </div>
 
@@ -1242,6 +1243,7 @@
       currentSessionTitle: 'New Workbook Audit',
       conversationHistory: [],
       sessionUnlockedTools: new Set(),
+      liveCursorMeta: { sheetName: '', address: '', selectionTrackerAttached: false },
       renderedCards: [],
       savedSessions: safeStorageGet(STORAGE_KEYS.CHAT_SESSIONS, []),
       lastUserPrompt: '',
@@ -1392,7 +1394,7 @@
         return;
       }
 
-      // Clean binary inlineData and oversized raw uploaded file dumps from the user turn
+      // Clean binary inlineData, stale live cursor snapshots, and oversized raw uploaded file dumps from the user turn
       const cleanedUserParts = (userFirst.parts || []).map((p) => {
         if (p.inlineData && p.inlineData.data) {
           return { text: `[Attached ${p.inlineData.mimeType || 'file'} processed]` };
@@ -1400,6 +1402,10 @@
         if (typeof p.text === 'string' && p.text.includes('--- BEGIN FILE ---') && p.text.length > 900) {
           const nameLine = p.text.split('\n')[0] || '[Uploaded file processed]';
           return { text: `${nameLine} (digested in reply below)` };
+        }
+        if (typeof p.text === 'string' && p.text.includes('\n\n[Live ')) {
+          const cleanPromptOnly = p.text.replace(/\n\n\[Live [\s\S]*$/, '').trim();
+          return { text: cleanPromptOnly || p.text };
         }
         return p;
       });
@@ -2266,6 +2272,165 @@
       charts: []
     };
 
+    async function updateLiveSelectionBadge() {
+      const lbl = document.getElementById('liveActiveCellLabel');
+      const btn = document.getElementById('insertSelectionBtn');
+      if (!appState.isExcelHost || !window.Excel || typeof window.Excel.run !== 'function') {
+        if (lbl) lbl.classList.add('hidden');
+        return;
+      }
+      try {
+        await window.Excel.run(async (context) => {
+          const sel = context.workbook.getSelectedRange();
+          sel.load('address');
+          await context.sync();
+          const fullAddr = String(sel.address || '').trim();
+          if (fullAddr) {
+            const parsed = extractSheetAndCleanAddress('', fullAddr);
+            appState.liveCursorMeta.sheetName = parsed.sheetName || '';
+            appState.liveCursorMeta.address = parsed.cleanAddress || fullAddr;
+            if (lbl) {
+              lbl.textContent = fullAddr.replace(/^'+|'+$/g, '').replace(/'!/g, '!');
+              lbl.classList.remove('hidden');
+            }
+            if (btn) btn.title = `Active cell/range: ${fullAddr} (auto-tracked on Send; click to insert)`;
+          }
+        });
+      } catch (_) {}
+    }
+
+    let excelSelDebounceTimer = null;
+    async function attachExcelSelectionTracker() {
+      if (appState.liveCursorMeta.selectionTrackerAttached) return;
+      if (!appState.isExcelHost || !window.Excel || typeof window.Excel.run !== 'function') return;
+      appState.liveCursorMeta.selectionTrackerAttached = true;
+      await updateLiveSelectionBadge();
+      try {
+        await window.Excel.run(async (context) => {
+          const onSelChanged = () => {
+            if (excelSelDebounceTimer) clearTimeout(excelSelDebounceTimer);
+            excelSelDebounceTimer = setTimeout(() => updateLiveSelectionBadge(), 120);
+          };
+          if (context.workbook.onSelectionChanged && typeof context.workbook.onSelectionChanged.add === 'function') {
+            context.workbook.onSelectionChanged.add(onSelChanged);
+          } else {
+            const active = context.workbook.worksheets.getActiveWorksheet();
+            if (active && active.onSelectionChanged && typeof active.onSelectionChanged.add === 'function') {
+              active.onSelectionChanged.add(onSelChanged);
+            }
+          }
+          if (context.workbook.worksheets.onActivated && typeof context.workbook.worksheets.onActivated.add === 'function') {
+            context.workbook.worksheets.onActivated.add(onSelChanged);
+          }
+          await context.sync();
+        });
+      } catch (_) {}
+    }
+
+    async function captureLiveHostCursorContext(userPrompt = '') {
+      const host = appState.officeHost || 'Preview';
+      if (host === 'Excel' && appState.isExcelHost && window.Excel && typeof window.Excel.run === 'function') {
+        try {
+          return await window.Excel.run(async (context) => {
+            const sheets = context.workbook.worksheets;
+            const activeSheet = sheets.getActiveWorksheet();
+            activeSheet.load('name');
+            const sel = context.workbook.getSelectedRange();
+            sel.load(['address', 'rowIndex', 'columnIndex', 'rowCount', 'columnCount', 'values', 'formulas']);
+
+            // If user explicitly embedded [Range 'Sheet'!A1:B2] in prompt, resolve that sheet too
+            let explicitSheetObj = null;
+            const rangeRefMatch = String(userPrompt || '').match(/\[Range\s+([^\]!]+)!([A-Z]+\d+(?::[A-Z]+\d+)?)\]/i);
+            if (rangeRefMatch) {
+              const reqSheet = rangeRefMatch[1].replace(/^'+|'+$/g, '').trim();
+              explicitSheetObj = await resolveWorksheetInExcel(context, sheets, reqSheet, null);
+              if (explicitSheetObj) explicitSheetObj.load('name');
+            }
+            await context.sync();
+
+            const targetSheet = explicitSheetObj || activeSheet;
+            const ur = targetSheet.getUsedRangeOrNullObject();
+            ur.load(['isNullObject', 'rowIndex', 'columnIndex', 'rowCount', 'columnCount', 'address']);
+            await context.sync();
+
+            const parsedSel = extractSheetAndCleanAddress('', sel.address || 'A1');
+            appState.liveCursorMeta.sheetName = parsedSel.sheetName || activeSheet.name;
+            appState.liveCursorMeta.address = parsedSel.cleanAddress;
+            const lbl = document.getElementById('liveActiveCellLabel');
+            if (lbl && sel.address) {
+              lbl.textContent = String(sel.address).replace(/^'+|'+$/g, '').replace(/'!/g, '!');
+              lbl.classList.remove('hidden');
+            }
+
+            let headerPreviewRows = [];
+            let dimsTxt = 'Empty';
+            if (!ur.isNullObject && ur.rowCount > 0 && ur.columnCount > 0) {
+              dimsTxt = `${ur.rowCount}x${ur.columnCount}`;
+              const hdrRowSpan = Math.min(4, ur.rowCount);
+              const hdrColSpan = Math.min(60, ur.columnCount);
+              const hdrRange = targetSheet.getRangeByIndexes
+                ? targetSheet.getRangeByIndexes(ur.rowIndex || 0, ur.columnIndex || 0, hdrRowSpan, hdrColSpan)
+                : targetSheet.getRange(`A${(ur.rowIndex || 0) + 1}:${indexToColLetter((ur.columnIndex || 0) + hdrColSpan - 1)}${(ur.rowIndex || 0) + hdrRowSpan}`);
+              hdrRange.load(['values', 'formulas']);
+              await context.sync();
+              headerPreviewRows = buildCompactSheetRowsRepresentation(
+                hdrRange.values,
+                hdrRange.formulas,
+                4,
+                (ur.rowIndex || 0) + 1,
+                ur.columnIndex || 0
+              );
+            }
+
+            const selRows = (sel.values || []).slice(0, 4).map(r => (r || []).slice(0, 5));
+            const selForms = (sel.formulas || []).slice(0, 4).map(r => (r || []).slice(0, 5));
+            const selPreview = buildCompactSheetRowsRepresentation(
+              selRows,
+              selForms,
+              4,
+              (sel.rowIndex || 0) + 1,
+              sel.columnIndex || 0
+            );
+            const parts = [
+              `ActiveSheet='${activeSheet.name}'`,
+              `TargetSheet='${targetSheet.name}' (${dimsTxt})`,
+              `Selected=${sel.address} (${sel.rowCount}x${sel.columnCount})`
+            ];
+            if (selPreview.length) parts.push(`SelectionSample: ${selPreview.join(' // ')}`);
+            else parts.push('SelectionSample: [blank cells]');
+            if (headerPreviewRows.length) parts.push(`TopRows: ${headerPreviewRows.join(' // ')}`);
+
+            const joined = `[Live Excel Context | ${parts.join(' | ')}]`;
+            return joined.length > 1400 ? (joined.slice(0, 1397) + ']') : joined;
+          });
+        } catch (_) {
+          return '';
+        }
+      }
+      if (host === 'Word' && window.Word && typeof window.Word.run === 'function') {
+        try {
+          return await window.Word.run(async (context) => {
+            const sel = context.document.getSelection();
+            sel.load('text');
+            await context.sync();
+            const txt = String(sel.text || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+            return txt ? `[Live Word Selection: "${txt}"]` : '';
+          });
+        } catch (_) { return ''; }
+      }
+      if (host === 'PowerPoint' && window.PowerPoint && typeof window.PowerPoint.run === 'function') {
+        try {
+          return await window.PowerPoint.run(async (context) => {
+            const slides = context.presentation.slides;
+            slides.load('items/id');
+            await context.sync();
+            return `[Live PowerPoint Context | TotalSlides=${slides.items.length}]`;
+          });
+        } catch (_) { return ''; }
+      }
+      return '';
+    }
+
     async function undoLastAiMutation() {
       if (appState.undoStack.length === 0) return;
       const lastSnap = appState.undoStack.pop();
@@ -2900,6 +3065,11 @@
               },
               required: ['layout', 'title', 'items']
             }
+          },
+          {
+            name: 'undo_last_ai_edit',
+            description: 'Restores the exact previous workbook/document snapshot before the last AI edit (use when user asks to undo or revert).',
+            parameters: { type: 'OBJECT', properties: {} }
           },
           {
             name: 'execute_custom_officejs',
@@ -3589,6 +3759,7 @@
       }
       if (/highlight|flag|color|colour|mark\b/i.test(p)) coreExcel.add('highlight_audit_cells');
       if (/formula|error|#ref|#name|#div|#value|#n\/a|#spill|broken/i.test(p)) coreExcel.add('diagnose_and_fix_formula_errors');
+      if (/\bundo\b|revert|roll\s*back|restore\s+previous/i.test(p)) coreExcel.add('undo_last_ai_edit');
       if (needsWeb) {
         coreExcel.add('google_web_search');
         coreExcel.add('fetch_web_page_or_api');
@@ -5360,6 +5531,17 @@
       const { name, args = {} } = functionCall;
 
       // ---------- UNIVERSAL CONTEXT-AWARE IMAGE GENERATION & INSERTION ----------
+      if (name === 'undo_last_ai_edit') {
+        if (appState.undoStack.length === 0) {
+          return { status: 'nothing_to_undo', message: 'No previous AI edit snapshot available in this session.' };
+        }
+        await undoLastAiMutation();
+        return {
+          status: 'ai_edit_undone',
+          remainingUndoSteps: appState.undoStack.length
+        };
+      }
+
       if (name === 'excel_insert_smartart_diagram') {
         try {
           updateThinkingPhase('Rendering SmartArt diagram...', args.title || args.layout || 'Diagram');
@@ -6920,19 +7102,34 @@
               formulas: targetRange.formulas
             });
 
-            targetRange.formulas = args.valuesOrFormulas;
+            const rawMatrix = Array.isArray(args.valuesOrFormulas) ? args.valuesOrFormulas : [[]];
+            const hasAnyFormula = rawMatrix.some(row => Array.isArray(row) && row.some(c => typeof c === 'string' && c.startsWith('=')));
+            const hasStringFormula = rawMatrix.some(row => Array.isArray(row) && row.some(c => typeof c === 'string' && c.startsWith('=') && /(&|TEXT\s*\(|CONCAT|LEFT\s*\(|RIGHT\s*\(|MID\s*\()/i.test(c)));
+            if (hasAnyFormula) {
+              targetRange.formulas = rawMatrix;
+            } else {
+              targetRange.values = rawMatrix;
+            }
             targetRange.format.autofitColumns();
             await context.sync();
+
             const readBack = targetSheet.getRange(parsedAddr.cleanAddress);
-            readBack.load(['address', 'values', 'rowCount', 'columnCount']);
+            readBack.load(['address', 'rowIndex', 'columnIndex', 'values', 'formulas', 'rowCount', 'columnCount']);
             await context.sync();
             const vals = Array.isArray(readBack.values) ? readBack.values : [];
+            const rbParsed = parseA1Range(readBack.address || parsedAddr.cleanAddress);
+            const rbStartRow = Number.isFinite(readBack.rowIndex) ? (readBack.rowIndex + 1) : (rbParsed.startRow + 1);
+            const rbStartCol = Number.isFinite(readBack.columnIndex) ? readBack.columnIndex : rbParsed.startCol;
             const formulaErrors = [];
-            for (let rr = 0; rr < vals.length && formulaErrors.length < 8; rr++) {
-              for (let cc = 0; cc < (vals[rr] || []).length && formulaErrors.length < 8; cc++) {
-                const sv = String(vals[rr][cc] ?? '');
-                if (/^#(REF!|NAME\?|VALUE!|N\/A|DIV\/0!|SPILL!|NUM!|NULL!)/i.test(sv)) {
+            let unexpectedZeroCount = 0;
+            for (let rr = 0; rr < vals.length; rr++) {
+              for (let cc = 0; cc < (vals[rr] || []).length; cc++) {
+                const cellVal = vals[rr][cc];
+                const sv = String(cellVal ?? '');
+                if (/^#(REF!|NAME\?|VALUE!|N\/A|DIV\/0!|SPILL!|NUM!|NULL!)/i.test(sv) && formulaErrors.length < 8) {
                   formulaErrors.push({ rowOffset: rr + 1, colOffset: cc + 1, error: sv });
+                } else if (hasStringFormula && (cellVal === 0 || sv === '0')) {
+                  unexpectedZeroCount++;
                 }
               }
             }
@@ -6943,7 +7140,10 @@
               dimensions: `${readBack.rowCount || vals.length}x${readBack.columnCount || (vals[0] ? vals[0].length : 0)}`,
               formulaErrorCount: formulaErrors.length,
               formulaErrors,
-              previewRows: buildCompactSheetRowsRepresentation(vals, null, 6)
+              ...(unexpectedZeroCount > 0 ? {
+                circularRefWarning: `ALERT: ${unexpectedZeroCount} string/text formula cell(s) evaluated to 0! This strongly indicates a CIRCULAR REFERENCE (e.g., Col A referencing Col B while Col B already references Col A). Remove the circular dependency before replying.`
+              } : {}),
+              previewRows: buildCompactSheetRowsRepresentation(vals, readBack.formulas, 6, rbStartRow, rbStartCol)
             };
           }
 
@@ -7881,7 +8081,15 @@
             };
           }
 
-          if (name === 'execute_custom_officejs') {
+          if (name === 'undo_last_ai_edit') {
+        if (appState.undoStack.length === 0) {
+          return { status: 'nothing_to_undo', message: 'No previous AI edit snapshot available.' };
+        }
+        await undoLastAiMutation();
+        return { status: 'ai_edit_undone', remainingUndoSteps: appState.undoStack.length };
+      }
+
+      if (name === 'execute_custom_officejs') {
             const code = String(args.asyncFunctionBody || '');
             if (/\bcontext\.activeSheet\b/.test(code)) {
               return {
@@ -8070,6 +8278,14 @@
           rowsWritten: rows.length,
           chartsRequested: Array.isArray(args.charts) ? args.charts.length : 0
         };
+      }
+
+      if (name === 'undo_last_ai_edit') {
+        if (appState.undoStack.length === 0) {
+          return { status: 'nothing_to_undo', message: 'No previous AI edit snapshot available.' };
+        }
+        await undoLastAiMutation();
+        return { status: 'ai_edit_undone', remainingUndoSteps: appState.undoStack.length };
       }
 
       if (name === 'execute_custom_officejs') {
@@ -9100,15 +9316,28 @@
       return clone;
     }
 
-    // Ensures conversationHistory never ends on an orphaned model functionCall without a matching functionResponse
+    // Ensures conversationHistory never ends on an orphaned model functionCall or unpaired functionResponse
     function repairIncompleteHistoryTail() {
-      while (appState.conversationHistory.length > 0) {
-        const last = appState.conversationHistory[appState.conversationHistory.length - 1];
+      const hist = appState.conversationHistory;
+      while (hist.length > 0) {
+        const last = hist[hist.length - 1];
         if (last && last.role === 'model' && Array.isArray(last.parts) && last.parts.some(p => p.functionCall)) {
-          appState.conversationHistory.pop();
+          hist.pop();
         } else {
           break;
         }
+      }
+      // If tail ended on a user functionResponse (e.g. ask_user_clarification answered just before a network/empty error),
+      // fold that tool result cleanly with a bridge model turn so the next prompt never creates consecutive user turns!
+      const tail = hist[hist.length - 1];
+      if (tail && tail.role === 'user' && Array.isArray(tail.parts) && tail.parts.some(p => p.functionResponse)) {
+        const toolNotes = tail.parts
+          .filter(p => p.functionResponse)
+          .map(p => `${p.functionResponse.name} => ${JSON.stringify(p.functionResponse.response?.result || {}).slice(0, 260)}`);
+        hist.push({
+          role: 'model',
+          parts: [{ text: `[Prior tool result preserved: ${toolNotes.join(' | ')}. Ready to proceed.]` }]
+        });
       }
     }
 
@@ -9302,6 +9531,13 @@
       };
     }
 
+    function hasUsableModelParts(data) {
+      const cand = data && Array.isArray(data.candidates) && data.candidates[0];
+      const parts = cand && cand.content && cand.content.parts;
+      if (!Array.isArray(parts) || parts.length === 0) return false;
+      return parts.some(p => p && (p.functionCall || (typeof p.text === 'string' && p.text.trim().length > 0 && !p.thought)));
+    }
+
     async function fetchGeminiWithResilience({ apiKey, initialModelId, payload, signal, onThought, onTextChunk, onToolIntent }) {
       const autoFallback = document.getElementById('autoFallback429Checkbox').checked;
       const safeInitial = NON_AGENT_MODEL_REGEX.test(initialModelId) && autoFallback
@@ -9321,6 +9557,7 @@
 
           // Prefer real-time SSE streaming so user sees live thinking & token-by-token responses!
           let response = null;
+          let emptyCandidateSyncFailure = false;
           if (onThought || onTextChunk || onToolIntent) {
             const streamed = await streamGeminiGenerateContent({
               apiKey,
@@ -9331,10 +9568,29 @@
               onTextChunk,
               onToolIntent
             });
-            if (streamed.ok) {
+            if (streamed.ok && hasUsableModelParts(streamed.data)) {
               return { data: streamed.data, usedModelId: candidateModel, switchedModel: candidateModel !== initialModelId };
             }
-            response = streamed.response;
+            if (streamed.ok) {
+              // SSE stream returned HTTP 200 with 0 usable parts (e.g. MALFORMED_FUNCTION_CALL or empty STOP); fallback to synchronous :generateContent!
+              response = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(activePayload),
+                signal
+              });
+              if (response.ok) {
+                const syncData = await response.json();
+                if (hasUsableModelParts(syncData)) {
+                  return { data: syncData, usedModelId: candidateModel, switchedModel: candidateModel !== initialModelId };
+                }
+                const fReason = syncData.candidates?.[0]?.finishReason || syncData.promptFeedback?.blockReason || 'EMPTY_PARTS';
+                lastError = new Error(`Model returned an empty candidate response (${fReason}).`);
+                emptyCandidateSyncFailure = true;
+              }
+            } else {
+              response = streamed.response;
+            }
           } else {
             response = await fetch(endpoint, {
               method: 'POST',
@@ -9344,13 +9600,21 @@
             });
             if (response.ok) {
               const data = await response.json();
-              return { data, usedModelId: candidateModel, switchedModel: candidateModel !== initialModelId };
+              if (hasUsableModelParts(data)) {
+                return { data, usedModelId: candidateModel, switchedModel: candidateModel !== initialModelId };
+              }
+              const fReason = data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || 'EMPTY_PARTS';
+              lastError = new Error(`Model returned an empty candidate response (${fReason}).`);
+              emptyCandidateSyncFailure = true;
             }
           }
 
-          const errJson = await response.json().catch(() => ({}));
-          const errMsg = errJson.error?.message || `Gemini HTTP ${response.status}`;
-          lastError = new Error(errMsg);
+          let errMsg = lastError ? lastError.message : `Gemini HTTP ${response ? response.status : 'unknown'}`;
+          if (!emptyCandidateSyncFailure && response && !response.ok) {
+            const errJson = await response.json().catch(() => ({}));
+            errMsg = errJson.error?.message || `Gemini HTTP ${response.status}`;
+            lastError = new Error(errMsg);
+          }
 
           const isMultiTurnNotEnabled = /multiturn chat is not enabled|multi-turn.*not supported/i.test(errMsg);
           if (isMultiTurnNotEnabled) {
@@ -9410,12 +9674,15 @@
           }
 
           const isTransientOrDemandSpike =
-            response.status === 429 ||
-            response.status === 500 ||
-            response.status === 502 ||
-            response.status === 503 ||
-            response.status === 504 ||
-            /high demand|overloaded|unavailable|quota|rate limit|resource_exhausted|try again later/i.test(errMsg);
+            emptyCandidateSyncFailure ||
+            (response && (
+              response.status === 429 ||
+              response.status === 500 ||
+              response.status === 502 ||
+              response.status === 503 ||
+              response.status === 504
+            )) ||
+            /high demand|overloaded|unavailable|quota|rate limit|resource_exhausted|try again later|empty candidate/i.test(errMsg);
 
           if (!isTransientOrDemandSpike) {
             throw lastError;
@@ -9459,6 +9726,7 @@
       'highlight_audit_cells',
       'excel_build_visual_dashboard',
       'excel_insert_smartart_diagram',
+      'undo_last_ai_edit',
       'execute_custom_officejs',
       'word_insert_formatted_html',
       'word_build_executive_report',
@@ -9519,6 +9787,9 @@
       }
       if (fc.name === 'execute_custom_officejs') {
         return a.description || 'Run custom spreadsheet update script.';
+      }
+      if (fc.name === 'undo_last_ai_edit') {
+        return 'Undo the last AI edit and restore the exact prior values/formulas.';
       }
       if (fc.name === 'word_insert_formatted_html') {
         return `Insert formatted content into the Word document (${a.location || 'End'}).`;
@@ -10399,7 +10670,8 @@
       const uploadHeaderText = uploadedMetaList.length > 0
         ? `[Attachment uploaded in this message (one-time use): ${uploadedMetaList.map(m => `${m.name} (${m.detail})`).join(', ')}]\n`
         : '';
-      const userTurnParts = [{ text: uploadHeaderText + userPrompt }];
+      const liveCursorText = await captureLiveHostCursorContext(userPrompt);
+      const userTurnParts = [{ text: uploadHeaderText + userPrompt + (liveCursorText ? `\n\n${liveCursorText}` : '') }];
       for (const doc of pendingDocs) {
         if ((doc.kind === 'pdf' || doc.kind === 'image') && doc.base64Data) {
           userTurnParts.push({ text: `[Uploaded ${doc.kind.toUpperCase()} attachment: ${doc.name}]` });
@@ -10474,6 +10746,11 @@
         }
       }
 
+      repairIncompleteHistoryTail();
+      const tailBeforeUser = appState.conversationHistory[appState.conversationHistory.length - 1];
+      if (tailBeforeUser && tailBeforeUser.role === 'user') {
+        appState.conversationHistory.push({ role: 'model', parts: [{ text: 'Understood.' }] });
+      }
       const turnHistoryStartIdx = appState.conversationHistory.length;
       appState.conversationHistory.push({
         role: 'user',
@@ -10681,8 +10958,13 @@
           const toolResponseParts = [];
           for (const fc of functionCalls) {
             const isWebTool = fc.name === 'google_web_search' || fc.name === 'fetch_web_page_or_api';
-            const sheetPrefix = fc.args?.sheetName ? `${fc.args.sheetName}!` : '';
-            const rawTarget = fc.args?.workbookName || fc.args?.query || fc.args?.url || fc.args?.pivotTableName || (sheetPrefix + (fc.args?.rangeAddress || fc.args?.sourceRangeAddress || '')) || (fc.args?.writes ? `${fc.args.writes.length} ranges` : 'active sheet');
+            const rawAddrArg = String(fc.args?.rangeAddress || fc.args?.sourceRangeAddress || '');
+            const parsedTargetDisp = rawAddrArg ? extractSheetAndCleanAddress(fc.args?.sheetName, rawAddrArg) : null;
+            const sheetPrefix = parsedTargetDisp && parsedTargetDisp.sheetName
+              ? `${parsedTargetDisp.sheetName}!`
+              : (fc.args?.sheetName ? `${fc.args.sheetName}!` : '');
+            const cleanAddrDisp = parsedTargetDisp ? parsedTargetDisp.cleanAddress : rawAddrArg;
+            const rawTarget = fc.args?.workbookName || fc.args?.query || fc.args?.url || fc.args?.pivotTableName || (sheetPrefix + cleanAddrDisp) || (fc.args?.writes ? `${fc.args.writes.length} ranges` : 'active sheet');
 
             updateThinkingPhase(
               isWebTool ? `Web Lookup: ${fc.name}` : `Running: ${fc.name}`,
@@ -11512,6 +11794,7 @@
           hostBadge.className = 'text-[9px] font-medium px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/40 shrink-0';
         }
         startWorkbookLiveHeartbeat();
+        attachExcelSelectionTracker();
       } else if (resolved === HT.Word || resolved === 'Word') {
         appState.isExcelHost = false;
         appState.officeHost = 'Word';
