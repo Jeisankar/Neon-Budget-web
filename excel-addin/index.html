@@ -1540,7 +1540,8 @@
       return found || activeSheetObj;
     }
 
-    const LIVE_WORKBOOK_TTL_MS = 35000;
+    const PROBE_TEMP_SHEET_NAME = '_NEON_LINK_PROBE_';
+    const LIVE_WORKBOOK_TTL_MS = 180000;
     const HUB_DISK_ROW_CAP = 1500;
     const HUB_DISK_CELL_BUDGET = 45000;
     const HUB_CHANNEL_HEARTBEAT_CAP = 8000;
@@ -1550,6 +1551,76 @@
     const pendingSheetChunks = new Map();
     let workbookHeartbeatTimer = null;
     let crossWorkbookChannel = null;
+
+    function normalizeWorkbookLookupKey(name) {
+      return String(name || '').trim().toLowerCase().replace(/\.(xlsx|xls|xlsm|xlsb|csv|json)$/i, '');
+    }
+
+    function isSameWorkbookName(nameA, nameB) {
+      const a = normalizeWorkbookLookupKey(nameA);
+      const b = normalizeWorkbookLookupKey(nameB);
+      if (!a || !b) return false;
+      return a === b;
+    }
+
+    async function cleanupLingeringProbeSheets(context, sheets) {
+      try {
+        const probe = sheets.getItemOrNullObject(PROBE_TEMP_SHEET_NAME);
+        probe.load('isNullObject');
+        await context.sync();
+        if (!probe.isNullObject) {
+          probe.delete();
+          await context.sync();
+        }
+      } catch (_) {}
+    }
+
+    async function requestFreshCrossWorkbookSnapshots(waitMs = 150) {
+      if (crossWorkbookChannel) {
+        try {
+          crossWorkbookChannel.postMessage({ type: 'REQUEST_LIVE_SNAPSHOTS', requestedAt: Date.now() });
+        } catch (_) {}
+      }
+      safeStorageSet(STORAGE_KEYS.CROSS_WORKBOOK_RPC, { type: 'REQUEST_LIVE_SNAPSHOTS', requestedAt: Date.now() });
+      if (waitMs > 0) {
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+      }
+    }
+
+    function extractSampleNumberFormatRow(numberFormatsMatrix) {
+      if (!Array.isArray(numberFormatsMatrix) || numberFormatsMatrix.length === 0) return [];
+      const rowIdx = numberFormatsMatrix.length > 2 ? 2 : (numberFormatsMatrix.length > 1 ? 1 : 0);
+      const src = numberFormatsMatrix[rowIdx];
+      return Array.isArray(src) ? src.map(f => String(f || '')) : [];
+    }
+
+    function safeWriteBridgeStorage(bridge) {
+      try {
+        window.localStorage.setItem(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, JSON.stringify(bridge));
+        return;
+      } catch (_) {}
+      // Trim non-essential preview rows if localStorage approaches 5MB quota instead of silently dropping all workbooks
+      try {
+        const compactBridge = {};
+        Object.keys(bridge || {}).forEach((wbKey) => {
+          const entry = bridge[wbKey];
+          if (!entry) return;
+          const compactSheets = {};
+          Object.keys(entry.sheets || {}).forEach((sKey) => {
+            const s = entry.sheets[sKey];
+            if (!s) return;
+            const keepRows = Math.min(Array.isArray(s.values) ? s.values.length : 0, 80);
+            compactSheets[sKey] = {
+              ...s,
+              values: Array.isArray(s.values) ? s.values.slice(0, keepRows) : [],
+              truncated: (s.rowCount || 0) > keepRows
+            };
+          });
+          compactBridge[wbKey] = { ...entry, sheets: compactSheets };
+        });
+        window.localStorage.setItem(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, JSON.stringify(compactBridge));
+      } catch (_) {}
+    }
 
     function estimateSheetDiskCap(values, columnCount) {
       if (!Array.isArray(values)) return 0;
@@ -1592,11 +1663,14 @@
           sheetName: msg.sheetName,
           rowCount: msg.rowCount,
           columnCount: msg.columnCount,
+          numberFormatsRow: Array.isArray(msg.numberFormatsRow) ? msg.numberFormatsRow : [],
           totalChunks: Math.max(1, Number(msg.totalChunks) || 1),
           chunks: new Map(),
           receivedCount: 0
         };
         pendingSheetChunks.set(msg.requestId, bucket);
+      } else if (!bucket.numberFormatsRow?.length && Array.isArray(msg.numberFormatsRow) && msg.numberFormatsRow.length) {
+        bucket.numberFormatsRow = msg.numberFormatsRow;
       }
       const cIdx = Number(msg.chunkIndex) || 0;
       if (!bucket.chunks.has(cIdx)) {
@@ -1622,6 +1696,7 @@
           rowCount: bucket.rowCount || mergedValues.length,
           columnCount: bucket.columnCount || (mergedValues[0] ? mergedValues[0].length : 0),
           values: mergedValues,
+          ...(Array.isArray(bucket.numberFormatsRow) && bucket.numberFormatsRow.length ? { numberFormatsRow: bucket.numberFormatsRow } : {}),
           truncated: mergedValues.length < (bucket.rowCount || mergedValues.length),
           fetchedAtMs: Date.now()
         };
@@ -1647,16 +1722,18 @@
           const allSheets = context.workbook.worksheets;
           const activeSheet = allSheets.getActiveWorksheet();
           const targetSheet = await resolveWorksheetInExcel(context, allSheets, requestedSheet, activeSheet);
+          targetSheet.load('name');
           const ur = targetSheet.getUsedRangeOrNullObject();
-          ur.load(['isNullObject', 'values', 'rowCount', 'columnCount']);
+          ur.load(['isNullObject', 'values', 'numberFormat', 'rowCount', 'columnCount']);
           await context.sync();
           if (ur.isNullObject || !Array.isArray(ur.values)) {
-            return { sheetName: targetSheet.name, rowCount: 0, columnCount: 0, values: [] };
+            return { sheetName: targetSheet.name, rowCount: 0, columnCount: 0, values: [], numberFormatsRow: [] };
           }
           return {
             sheetName: targetSheet.name,
             rowCount: ur.rowCount,
             columnCount: ur.columnCount,
+            numberFormatsRow: extractSampleNumberFormatRow(ur.numberFormat),
             values: ur.values.slice(0, maxRows)
           };
         });
@@ -1671,6 +1748,7 @@
             sheetName: result.sheetName,
             rowCount: result.rowCount,
             columnCount: result.columnCount,
+            ...(ci === 0 && result.numberFormatsRow?.length ? { numberFormatsRow: result.numberFormatsRow } : {}),
             chunkIndex: ci,
             totalChunks,
             values: slice
@@ -1705,7 +1783,7 @@
             if (appState.isExcelHost) broadcastCurrentWorkbookSnapshot();
             return;
           }
-          if (msg.type === 'REQUEST_SHEET_DATA' && appState.isExcelHost && msg.workbookName === appState.currentWorkbookName && msg.sheetName) {
+          if (msg.type === 'REQUEST_SHEET_DATA' && appState.isExcelHost && isSameWorkbookName(msg.workbookName, appState.currentWorkbookName) && msg.sheetName) {
             if (msg.requestId) {
               serveSheetDataRpcRequest(msg);
             } else {
@@ -1752,7 +1830,9 @@
         if (ev.key === STORAGE_KEYS.CROSS_WORKBOOK_RPC && ev.newValue) {
           try {
             const msg = JSON.parse(ev.newValue);
-            if (msg && msg.type === 'REQUEST_SHEET_DATA' && appState.isExcelHost && msg.workbookName === appState.currentWorkbookName) {
+            if (msg && msg.type === 'REQUEST_LIVE_SNAPSHOTS' && appState.isExcelHost) {
+              broadcastCurrentWorkbookSnapshot();
+            } else if (msg && msg.type === 'REQUEST_SHEET_DATA' && appState.isExcelHost && isSameWorkbookName(msg.workbookName, appState.currentWorkbookName)) {
               serveSheetDataRpcRequest(msg);
             } else if (msg && msg.type === 'SHEET_DATA_RESPONSE') {
               resolvePendingSheetRpc(msg);
@@ -1803,7 +1883,7 @@
       });
 
       if (bridgeChanged) {
-        safeStorageSet(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, bridge);
+        safeWriteBridgeStorage(bridge);
       }
       renderConnectedWorkbooksStrip();
     }
@@ -1825,27 +1905,44 @@
           if (requestedSheetName) targetSheet.load(['isNullObject', 'name']);
           await context.sync();
 
-          const sheetToRead = (requestedSheetName && !targetSheet.isNullObject) ? targetSheet : activeSheet;
+          if (allSheets.items.some(s => s.name === PROBE_TEMP_SHEET_NAME)) {
+            await cleanupLingeringProbeSheets(context, allSheets);
+            allSheets.load('items/name');
+            await context.sync();
+          }
+
+          const realSheets = allSheets.items.filter(s => s.name !== PROBE_TEMP_SHEET_NAME);
+          let sheetToRead = (requestedSheetName && !targetSheet.isNullObject && targetSheet.name !== PROBE_TEMP_SHEET_NAME)
+            ? targetSheet
+            : activeSheet;
+          if (sheetToRead.name === PROBE_TEMP_SHEET_NAME && realSheets.length > 0) {
+            sheetToRead = realSheets[0];
+          }
           const ur = sheetToRead.getUsedRangeOrNullObject();
-          ur.load(['isNullObject', 'address', 'values', 'rowCount', 'columnCount']);
+          ur.load(['isNullObject', 'address', 'values', 'numberFormat', 'rowCount', 'columnCount']);
           await context.sync();
 
           appState.currentWorkbookName = wb.name || 'Active_Workbook.xlsx';
-          appState.activeWorksheetName = activeSheet.name;
-          appState.workbookSheetNames = allSheets.items.map(s => s.name);
+          appState.activeWorksheetName = activeSheet.name === PROBE_TEMP_SHEET_NAME && realSheets[0] ? realSheets[0].name : activeSheet.name;
+          appState.workbookSheetNames = realSheets.map(s => s.name);
 
           const bridge = safeStorageGet(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, {});
           const prevDiskSheets = (bridge[appState.currentWorkbookName] && bridge[appState.currentWorkbookName].sheets) || {};
-          const diskSheets = { ...prevDiskSheets };
-          const channelSheets = { ...prevDiskSheets };
+          const diskSheets = {};
+          Object.keys(prevDiskSheets).forEach(k => {
+            if (appState.workbookSheetNames.includes(k)) diskSheets[k] = prevDiskSheets[k];
+          });
+          const channelSheets = { ...diskSheets };
           const nowMs = Date.now();
 
-          if (!ur.isNullObject && Array.isArray(ur.values)) {
+          if (!ur.isNullObject && Array.isArray(ur.values) && sheetToRead.name !== PROBE_TEMP_SHEET_NAME) {
             const diskCap = estimateSheetDiskCap(ur.values, ur.columnCount);
+            const fmtRow = extractSampleNumberFormatRow(ur.numberFormat);
             diskSheets[sheetToRead.name] = {
               rowCount: ur.rowCount,
               columnCount: ur.columnCount,
               values: ur.values.slice(0, diskCap),
+              ...(fmtRow.length ? { numberFormatsRow: fmtRow } : {}),
               truncated: ur.values.length > diskCap,
               fetchedAtMs: nowMs
             };
@@ -1853,9 +1950,43 @@
               rowCount: ur.rowCount,
               columnCount: ur.columnCount,
               values: ur.values.slice(0, HUB_CHANNEL_HEARTBEAT_CAP),
+              ...(fmtRow.length ? { numberFormatsRow: fmtRow } : {}),
               truncated: ur.values.length > HUB_CHANNEL_HEARTBEAT_CAP,
               fetchedAtMs: nowMs
             };
+          }
+
+          // Also mirror small uncached tabs cleanly (up to 4 tabs <= 500 rows) so multi-tab workbooks advertise complete headers
+          const uncachedRealTabs = realSheets.filter(s => s.name !== sheetToRead.name && !diskSheets[s.name]).slice(0, 4);
+          if (uncachedRealTabs.length > 0) {
+            const tabRanges = uncachedRealTabs.map(s => {
+              const r = s.getUsedRangeOrNullObject();
+              r.load(['isNullObject', 'values', 'numberFormat', 'rowCount', 'columnCount']);
+              return { name: s.name, ur: r };
+            });
+            await context.sync();
+            for (const item of tabRanges) {
+              if (!item.ur.isNullObject && Array.isArray(item.ur.values) && item.ur.values.length > 0) {
+                const cap = Math.min(estimateSheetDiskCap(item.ur.values, item.ur.columnCount), 300);
+                const fmtRow = extractSampleNumberFormatRow(item.ur.numberFormat);
+                diskSheets[item.name] = {
+                  rowCount: item.ur.rowCount,
+                  columnCount: item.ur.columnCount,
+                  values: item.ur.values.slice(0, cap),
+                  ...(fmtRow.length ? { numberFormatsRow: fmtRow } : {}),
+                  truncated: item.ur.values.length > cap,
+                  fetchedAtMs: nowMs
+                };
+                channelSheets[item.name] = {
+                  rowCount: item.ur.rowCount,
+                  columnCount: item.ur.columnCount,
+                  values: item.ur.values.slice(0, Math.min(item.ur.values.length, HUB_CHANNEL_HEARTBEAT_CAP)),
+                  ...(fmtRow.length ? { numberFormatsRow: fmtRow } : {}),
+                  truncated: item.ur.values.length > HUB_CHANNEL_HEARTBEAT_CAP,
+                  fetchedAtMs: nowMs
+                };
+              }
+            }
           }
 
           const basePayload = {
@@ -1864,12 +1995,12 @@
             source: 'Open Excel',
             updatedAt: new Date().toLocaleTimeString(),
             lastHeartbeatMs: nowMs,
-            activeSheetName: activeSheet.name,
+            activeSheetName: appState.activeWorksheetName,
             sheetNames: appState.workbookSheetNames
           };
 
           bridge[appState.currentWorkbookName] = { ...basePayload, sheets: diskSheets };
-          safeStorageSet(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, bridge);
+          safeWriteBridgeStorage(bridge);
 
           if (crossWorkbookChannel) {
             try {
@@ -1885,7 +2016,50 @@
       }
     }
 
+    async function readLocalWorkbookAsExternalEntry(requestedSheetName = '') {
+      if (!appState.isExcelHost || !window.Excel || typeof window.Excel.run !== 'function') return null;
+      return await window.Excel.run(async (context) => {
+        const wb = context.workbook;
+        const sheets = wb.worksheets;
+        const activeSheet = sheets.getActiveWorksheet();
+        wb.load('name');
+        sheets.load('items/name');
+        activeSheet.load('name');
+        await context.sync();
+        const realNames = sheets.items.map(s => s.name).filter(n => n !== PROBE_TEMP_SHEET_NAME);
+        const targetSheet = requestedSheetName
+          ? await resolveWorksheetInExcel(context, sheets, requestedSheetName, activeSheet)
+          : activeSheet;
+        targetSheet.load('name');
+        const ur = targetSheet.getUsedRangeOrNullObject();
+        ur.load(['isNullObject', 'values', 'numberFormat', 'rowCount', 'columnCount']);
+        await context.sync();
+        const fmtRow = !ur.isNullObject ? extractSampleNumberFormatRow(ur.numberFormat) : [];
+        return {
+          workbookName: wb.name || appState.currentWorkbookName || 'Active_Workbook.xlsx',
+          source: 'Active Workbook',
+          updatedAt: new Date().toLocaleTimeString(),
+          lastHeartbeatMs: Date.now(),
+          activeSheetName: activeSheet.name,
+          sheetNames: realNames,
+          sheets: {
+            [targetSheet.name]: {
+              rowCount: ur.isNullObject ? 0 : (ur.rowCount || 0),
+              columnCount: ur.isNullObject ? 0 : (ur.columnCount || 0),
+              values: (!ur.isNullObject && Array.isArray(ur.values)) ? ur.values : [],
+              ...(fmtRow.length ? { numberFormatsRow: fmtRow } : {}),
+              truncated: false,
+              fetchedAtMs: Date.now()
+            }
+          }
+        };
+      });
+    }
+
     async function ensureExternalSheetLoaded(workbookName, requestedSheetName = '', minRowNeeded = Infinity) {
+      if (/^active$/i.test(String(workbookName || '').trim()) || isSameWorkbookName(workbookName, appState.currentWorkbookName)) {
+        return await readLocalWorkbookAsExternalEntry(requestedSheetName);
+      }
       loadSharedWorkbookBridge();
       let matchedWb = findExternalWorkbookMatch(workbookName);
       if (!matchedWb) return null;
@@ -1931,7 +2105,7 @@
           const timer = setTimeout(() => {
             pendingSheetRpcRequests.delete(reqId);
             resolve(null);
-          }, 2400);
+          }, 2600);
           pendingSheetRpcRequests.set(reqId, { resolve, timer });
           if (crossWorkbookChannel) {
             try { crossWorkbookChannel.postMessage(rpcPayload); } catch (_) {}
@@ -1941,16 +2115,17 @@
         matchedWb = findExternalWorkbookMatch(workbookName) || matchedWb;
       }
 
-      // Layer 3: If RPC didn't fill remaining rows (e.g. second add-in closed/isolated), pull tail rows via native Excel external formula link
+      // Layer 3: If RPC didn't fill remaining rows (e.g. second add-in closed/throttled), pull tail rows via native Excel external formula link
       const postRpcSheet = targetName && matchedWb.sheets ? matchedWb.sheets[targetName] : null;
-      const postHave = postRpcSheet && Array.isArray(postRpcSheet.values) ? postRpcSheet.values.length : 0;
-      const postTotal = postRpcSheet && postRpcSheet.rowCount ? postRpcSheet.rowCount : postHave;
-      const neededAfterRpc = Number.isFinite(minRowNeeded) ? Math.min(postTotal || minRowNeeded, minRowNeeded) : postTotal;
-      if (appState.isExcelHost && postRpcSheet && postHave < neededAfterRpc && typeof tryFetchExternalMatrixViaFormulaLink === 'function') {
-        const colCount = Math.min(40, Math.max(1, Number(postRpcSheet.columnCount) || 26));
-        const endRow0 = Math.min(neededAfterRpc - 1, postHave + 1999);
-        const tailMatrix = await tryFetchExternalMatrixViaFormulaLink(matchedWb.workbookName, targetName, postHave, endRow0, 0, colCount - 1);
-        if (Array.isArray(tailMatrix) && tailMatrix.length > 0) {
+      if (appState.isExcelHost && postRpcSheet && typeof tryFetchExternalMatrixViaFormulaLink === 'function') {
+        const postTotal = postRpcSheet.rowCount || (postRpcSheet.values ? postRpcSheet.values.length : 0);
+        const targetEnd = Number.isFinite(minRowNeeded) ? Math.min(postTotal || minRowNeeded, minRowNeeded) : postTotal;
+        const colCount = Math.min(80, Math.max(1, Number(postRpcSheet.columnCount) || 26));
+        while ((postRpcSheet.values ? postRpcSheet.values.length : 0) < targetEnd) {
+          const curLen = postRpcSheet.values ? postRpcSheet.values.length : 0;
+          const endRow0 = Math.min(targetEnd - 1, curLen + 1999);
+          const tailMatrix = await tryFetchExternalMatrixViaFormulaLink(matchedWb.workbookName, targetName, curLen, endRow0, 0, colCount - 1);
+          if (!Array.isArray(tailMatrix) || tailMatrix.length === 0) break;
           postRpcSheet.values = [...(postRpcSheet.values || []), ...tailMatrix];
           postRpcSheet.truncated = postRpcSheet.values.length < postTotal;
           postRpcSheet.fetchedAtMs = Date.now();
@@ -1960,19 +2135,29 @@
       return findExternalWorkbookMatch(workbookName) || matchedWb;
     }
 
+    let workbookHeartbeatVisibilityWired = false;
     function startWorkbookLiveHeartbeat() {
       if (workbookHeartbeatTimer) clearInterval(workbookHeartbeatTimer);
       broadcastCurrentWorkbookSnapshot();
       workbookHeartbeatTimer = setInterval(() => {
         if (appState.isExcelHost) broadcastCurrentWorkbookSnapshot();
       }, 10000);
+      if (!workbookHeartbeatVisibilityWired) {
+        workbookHeartbeatVisibilityWired = true;
+        window.addEventListener('focus', () => {
+          if (appState.isExcelHost) broadcastCurrentWorkbookSnapshot();
+        });
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && appState.isExcelHost) broadcastCurrentWorkbookSnapshot();
+        });
+      }
     }
 
     window.addEventListener('beforeunload', () => {
       if (appState.isExcelHost && appState.currentWorkbookName) {
         const bridge = safeStorageGet(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, {});
         delete bridge[appState.currentWorkbookName];
-        safeStorageSet(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, bridge);
+        safeWriteBridgeStorage(bridge);
         if (crossWorkbookChannel) {
           crossWorkbookChannel.postMessage({ type: 'WORKBOOK_CLOSED', workbookName: appState.currentWorkbookName });
         }
@@ -2396,12 +2581,23 @@
               `TargetSheet='${targetSheet.name}' (${dimsTxt})`,
               `Selected=${sel.address} (${sel.rowCount}x${sel.columnCount})`
             ];
+            const openWbKeys = Object.keys(appState.externalWorkbooks || {}).filter(k => !isSameWorkbookName(k, appState.currentWorkbookName));
+            if (openWbKeys.length > 0) {
+              const openSummary = openWbKeys.slice(0, 6).map(k => {
+                const wbObj = appState.externalWorkbooks[k];
+                const sNames = (wbObj && Array.isArray(wbObj.sheetNames) && wbObj.sheetNames.length)
+                  ? wbObj.sheetNames
+                  : Object.keys((wbObj && wbObj.sheets) || {});
+                return `${k}(${sNames.slice(0, 3).join(',')})`;
+              }).join(', ');
+              parts.push(`OpenWorkbooks=[${openSummary.slice(0, 220)}]`);
+            }
             if (selPreview.length) parts.push(`SelectionSample: ${selPreview.join(' // ')}`);
             else parts.push('SelectionSample: [blank cells]');
             if (headerPreviewRows.length) parts.push(`TopRows: ${headerPreviewRows.join(' // ')}`);
 
             const joined = `[Live Excel Context | ${parts.join(' | ')}]`;
-            return joined.length > 1400 ? (joined.slice(0, 1397) + ']') : joined;
+            return joined.length > 1500 ? (joined.slice(0, 1497) + ']') : joined;
           });
         } catch (_) {
           return '';
@@ -2488,11 +2684,30 @@
         try {
           await window.Excel.run(async (context) => {
             const sheets = context.workbook.worksheets;
+            if (lastSnap.deleteSheetName) {
+              const created = sheets.getItemOrNullObject(lastSnap.deleteSheetName);
+              created.load('isNullObject');
+              await context.sync();
+              if (!created.isNullObject) created.delete();
+              await context.sync();
+              return;
+            }
             const items = Array.isArray(lastSnap.batchItems) ? lastSnap.batchItems : [lastSnap];
             for (const item of items) {
               const sheet = sheets.getItem(item.sheetName);
-              const r = sheet.getRange(item.rangeAddress);
-              r.formulas = item.formulas;
+              if (item.clearBeforeRestore) {
+                try {
+                  const ur = sheet.getUsedRangeOrNullObject();
+                  ur.load('isNullObject');
+                  await context.sync();
+                  if (!ur.isNullObject) ur.clear();
+                } catch (_) {}
+              }
+              const restoreMatrix = item.formulas || item.previousFormulas || item.previousValues;
+              if (item.rangeAddress && Array.isArray(restoreMatrix)) {
+                const r = sheet.getRange(item.rangeAddress);
+                r.formulas = restoreMatrix;
+              }
             }
             await context.sync();
           });
@@ -2693,6 +2908,65 @@
                 }
               },
               required: ['workbookName', 'targetSheetName']
+            }
+          },
+          {
+            name: 'consolidate_workbooks_or_sheets',
+            description: 'Deterministically consolidates ALL rows & columns from multiple open/attached Excel workbooks and/or sheets in the active workbook directly into ONE clean worksheet (0 row truncation, 0 hallucination, preserves dates & numbers, no extra dashboard/charts). Call this directly whenever consolidating/merging reports across sheets or open files.',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                outputSheetName: {
+                  type: 'STRING',
+                  description: 'Destination worksheet name (e.g., "G&L_Consolidated"). Max 31 chars.'
+                },
+                sources: {
+                  type: 'ARRAY',
+                  description: 'Optional explicit source list; omit to auto-consolidate matching sheets across ACTIVE workbook + all connected open/attached workbooks.',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      workbookName: { type: 'STRING', description: '"ACTIVE" or external workbook filename (e.g., "G&L_Expanded_2023.xlsx").' },
+                      sheetName: { type: 'STRING', description: 'Source worksheet name (defaults to first/matching sheet).' },
+                      label: { type: 'STRING', description: 'Optional label for Source/Year column (e.g., "2023").' }
+                    }
+                  }
+                },
+                sheetNameFilter: {
+                  type: 'STRING',
+                  description: 'Optional substring to match sheet names when auto-discovering across workbooks (e.g., "G&L_Expanded").'
+                },
+                addSourceColumn: {
+                  type: 'BOOLEAN',
+                  description: 'Prepend Source/Year column identifying origin workbook/sheet (default true).'
+                },
+                sourceColumnName: {
+                  type: 'STRING',
+                  description: 'Optional name for the prepended source column (auto "Year" if labels are 4-digit years, else "Source Workbook").'
+                },
+                excludeRepeatedHeaders: {
+                  type: 'BOOLEAN',
+                  description: 'Keep header row once at top and skip duplicate header rows in subsequent sheets (default true).'
+                },
+                excludeSummaryRows: {
+                  type: 'BOOLEAN',
+                  description: 'Skip rows whose first column is "Summary"/"Total"/"Grand Total" (default false).'
+                },
+                columns: {
+                  type: 'ARRAY',
+                  description: 'Optional subset of header names to keep; omit to copy ALL columns verbatim.',
+                  items: { type: 'STRING' }
+                },
+                clearExisting: {
+                  type: 'BOOLEAN',
+                  description: 'Clear previous content/charts in outputSheetName before writing (default true).'
+                },
+                freezeTopRow: {
+                  type: 'BOOLEAN',
+                  description: 'Freeze row 1 on the consolidated sheet (default true).'
+                }
+              },
+              required: ['outputSheetName']
             }
           },
           {
@@ -3073,12 +3347,12 @@
           },
           {
             name: 'execute_custom_officejs',
-            description: 'Runs targeted Excel.run JS (use context.workbook.worksheets.getActiveWorksheet()). NEVER overwrite full usedRange.values; write exact columns only and return compact counts.',
+            description: 'Runs targeted Excel.run JS (`context`, `Excel`, `hub` in scope; NEVER use `sheet.usedRange` property or bare `getRange()`—use `getUsedRangeOrNullObject()`). Cross-workbook reads: `await hub.fetchSheetValues(wb, sheet)`. Write exact columns only.',
             parameters: {
               type: 'OBJECT',
               properties: {
                 description: { type: 'STRING', description: 'Short summary.' },
-                asyncFunctionBody: { type: 'STRING', description: 'JS body inside Excel.run (`context`, `Excel` in scope). End with `await context.sync(); return { status: "ok" };`.' }
+                asyncFunctionBody: { type: 'STRING', description: 'JS body inside Excel.run (`context`, `Excel`, `hub` in scope). End with `await context.sync(); return { status: "ok" };`.' }
               },
               required: ['description', 'asyncFunctionBody']
             }
@@ -3667,10 +3941,13 @@
       );
       const needsMarket = /(stock|share|nifty|sensex|nse|bse|equity|ticker|nasdaq|nyse|s&p|dow|nav|mutual\s*fund|etf|forex|fx|currency|exchange\s*rate|convert|usd|eur|gbp|jpy|aed|sgd|aud|cad|chf|cny|inr|dollar|euro|pound|dirham|rbi|fbil|as\s*11|ind\s*as\s*21|closing\s*rate|gold|silver|crude|crypto|btc|market\s*cap|valuation)/i.test(p);
       const needsWeb = needsMarket || /(web\s*search|google\s*search|search\s*online|browse|internet|website|url|https?:\/\/|gstin|cin\b|hsn\s*code|sac\s*code|lookup\s*online|check\s*online|news|circular|notification)/i.test(p);
-      const needsExternal = hasPendingAttachedWb || /@|external|other\s*workbook|open\s*workbook|which\s*is\s*open|\bopen\b|another\s*workbook|attached|workings|gstr.?1|cross.?workbook|import.*sheet|reconcil.*workbook/i.test(p);
-      const needsVisualReport = /(report|dashboard|deck|slide|presentation|visual|smartart|smart\s*art|diagram|flowchart|process|timeline|pillars|roadmap|chart|graph|kpi|executive|fascinat|infographic|comparison|cycle|summary\s*sheet|board\s*pack)/i.test(p);
+      const isConsolidationIntent = /(consolidat|combin|merge\s+all|merge.*(?:sheet|workbook|file)|put.*in\s+one\s+shee|stack\s+all|append\s+all|same\s+report.*consolidat)/i.test(p);
+      const wantsRawOnly = /(don.?t\s+do\s+any\s+analysis|without\s+(?:any\s+)?analysis|no\s+analysis|same\s+report|raw\s+(?:data|report)|put\s+it\s+in\s+one\s+shee)/i.test(p);
+      const needsExternal = hasPendingAttachedWb || isConsolidationIntent || /@|external|other\s*workbook|open\s*workbook|open\s*shee|which\s*is\s*open|\bopen\b|another\s*workbook|attached|workings|gstr.?1|cross.?workbook|import.*sheet|reconcil.*workbook|all\s+the\s+g&l|missing.*202[0-9]|202[3-9].*missing/i.test(p);
+      const explicitDashboardOrVisual = /(dashboard|deck|slide|presentation|visual|smartart|smart\s*art|diagram|flowchart|process|timeline|pillars|roadmap|chart|graph|kpi|executive|fascinat|infographic|comparison|cycle|summary\s*sheet|board\s*pack)/i.test(p);
+      const needsVisualReport = explicitDashboardOrVisual || (/\breport\b/i.test(p) && !isConsolidationIntent && !wantsRawOnly);
       const needsImage = /(image|picture|photo|visual|illustrat|diagram|infographic|banner|graphic|artwork|draw\b|logo)/i.test(p)
-        || needsVisualReport;
+        || explicitDashboardOrVisual;
 
       const filterShared = (decls) => decls.filter(d => {
         if (d.name === 'ask_user_clarification') return true;
@@ -3775,6 +4052,13 @@
         coreExcel.add('list_all_workbooks');
         coreExcel.add('read_external_workbook');
         coreExcel.add('import_external_sheet');
+        coreExcel.add('consolidate_workbooks_or_sheets');
+        coreExcel.add('manage_worksheet');
+      }
+      if (isConsolidationIntent) {
+        coreExcel.add('consolidate_workbooks_or_sheets');
+        coreExcel.add('read_multiple_sheets_compact');
+        coreExcel.add('manage_worksheet');
       }
 
       unlockAndKeepSession(coreExcel, 'Excel');
@@ -4007,61 +4291,106 @@
       if (!appState.isExcelHost || !window.Excel || typeof window.Excel.run !== 'function') {
         return null;
       }
+      if (/^active$/i.test(String(workbookName || '').trim()) || isSameWorkbookName(workbookName, appState.currentWorkbookName)) {
+        return null;
+      }
       const fileWithExt = /\.(xlsx|xls|xlsm|xlsb)$/i.test(workbookName) ? workbookName : `${workbookName}.xlsx`;
       const safeSheet = String(sheetName || 'Sheet1').replace(/'/g, "''");
       const totalRowsReq = Math.min(2500, Math.max(1, endRow0 - startRow0 + 1));
-      const colCount = Math.min(40, Math.max(1, endCol0 - startCol0 + 1));
+      const colCount = Math.min(80, Math.max(1, endCol0 - startCol0 + 1));
       const CHUNK_ROWS = 200;
 
+      const emergencyDeleteProbe = async () => {
+        try {
+          await window.Excel.run(async (cleanupCtx) => {
+            await cleanupLingeringProbeSheets(cleanupCtx, cleanupCtx.workbook.worksheets);
+          });
+        } catch (_) {}
+      };
+
+      let probeLeftUnclean = false;
       try {
-        return await window.Excel.run(async (context) => {
-          const tempSheetName = '_NEON_LINK_PROBE_';
-          let probeSheet = context.workbook.worksheets.getItemOrNullObject(tempSheetName);
+        const res = await window.Excel.run(async (context) => {
+          const sheets = context.workbook.worksheets;
+          let prevActiveName = '';
+          if (typeof sheets.getActiveWorksheet === 'function') {
+            try {
+              const prevActive = sheets.getActiveWorksheet();
+              prevActive.load('name');
+              await context.sync();
+              if (prevActive.name && prevActive.name !== PROBE_TEMP_SHEET_NAME) {
+                prevActiveName = prevActive.name;
+              }
+            } catch (_) {}
+          }
+
+          let probeSheet = sheets.getItemOrNullObject(PROBE_TEMP_SHEET_NAME);
           probeSheet.load('isNullObject');
           await context.sync();
           if (probeSheet.isNullObject) {
-            probeSheet = context.workbook.worksheets.add(tempSheetName);
+            probeSheet = sheets.add(PROBE_TEMP_SHEET_NAME);
           }
+          probeLeftUnclean = true;
+          try {
+            probeSheet.visibility = (window.Excel.SheetVisibility && window.Excel.SheetVisibility.veryHidden) || 'VeryHidden';
+          } catch (_) {}
 
           const allRows = [];
-          for (let offset = 0; offset < totalRowsReq; offset += CHUNK_ROWS) {
-            const batchRows = Math.min(CHUNK_ROWS, totalRowsReq - offset);
-            const rBase = startRow0 + offset;
-            const formulaMatrix = [];
-            for (let r = 0; r < batchRows; r++) {
-              const fRow = [];
-              for (let c = 0; c < colCount; c++) {
-                const cellRef = `${indexToColLetter(startCol0 + c)}${rBase + r + 1}`;
-                fRow.push(`='[${fileWithExt}]${safeSheet}'!${cellRef}`);
+          let failedEarly = false;
+          try {
+            for (let offset = 0; offset < totalRowsReq; offset += CHUNK_ROWS) {
+              const batchRows = Math.min(CHUNK_ROWS, totalRowsReq - offset);
+              const rBase = startRow0 + offset;
+              const formulaMatrix = [];
+              for (let r = 0; r < batchRows; r++) {
+                const fRow = [];
+                for (let c = 0; c < colCount; c++) {
+                  const cellRef = `${indexToColLetter(startCol0 + c)}${rBase + r + 1}`;
+                  fRow.push(`='[${fileWithExt}]${safeSheet}'!${cellRef}`);
+                }
+                formulaMatrix.push(fRow);
               }
-              formulaMatrix.push(fRow);
-            }
-            const targetAddr = `A1:${indexToColLetter(colCount - 1)}${batchRows}`;
-            const probeRange = probeSheet.getRange(targetAddr);
-            probeRange.clear();
-            probeRange.formulas = formulaMatrix;
-            probeSheet.calculate();
-            probeRange.load('values');
-            await context.sync();
-
-            const vals = probeRange.values || [];
-            const hasValidCell = vals.some(row => (row || []).some(v => v !== '' && v !== null && !/^#(REF|NAME|VALUE)!/i.test(String(v))));
-            const allRefError = vals.length > 0 && vals.every(row => (row || []).every(v => /^#(REF|NAME)!/i.test(String(v || ''))));
-            if (allRefError || (!hasValidCell && offset === 0)) {
-              probeSheet.delete();
+              const targetAddr = `A1:${indexToColLetter(colCount - 1)}${batchRows}`;
+              const probeRange = probeSheet.getRange(targetAddr);
+              probeRange.clear();
+              probeRange.formulas = formulaMatrix;
+              probeSheet.calculate();
+              probeRange.load('values');
               await context.sync();
-              return null;
+
+              const vals = probeRange.values || [];
+              const hasValidCell = vals.some(row => (row || []).some(v => v !== '' && v !== null && !/^#(REF|NAME|VALUE)!/i.test(String(v))));
+              const allRefError = vals.length > 0 && vals.every(row => (row || []).every(v => /^#(REF|NAME)!/i.test(String(v || ''))));
+              if (allRefError || (!hasValidCell && offset === 0)) {
+                failedEarly = true;
+                break;
+              }
+              for (const row of vals) {
+                allRows.push((row || []).map(v => (/^#(REF|NAME|VALUE)!/i.test(String(v || '')) ? '' : v)));
+              }
             }
-            for (const row of vals) {
-              allRows.push((row || []).map(v => (/^#(REF|NAME|VALUE)!/i.test(String(v || '')) ? '' : v)));
-            }
+          } finally {
+            try {
+              probeSheet.delete();
+              if (prevActiveName && typeof sheets.getItemOrNullObject === 'function') {
+                const restore = sheets.getItemOrNullObject(prevActiveName);
+                restore.load('isNullObject');
+                await context.sync();
+                if (!restore.isNullObject && typeof restore.activate === 'function') {
+                  restore.activate();
+                }
+              }
+              await context.sync();
+              probeLeftUnclean = false;
+            } catch (_) {}
           }
 
-          probeSheet.delete();
-          await context.sync();
-          return allRows;
+          return failedEarly ? null : allRows;
         });
+        if (probeLeftUnclean) await emergencyDeleteProbe();
+        return res;
       } catch (err) {
+        if (probeLeftUnclean) await emergencyDeleteProbe();
         return null;
       }
     }
@@ -6667,32 +6996,60 @@
       }
 
       if (name === 'list_all_workbooks') {
+        await requestFreshCrossWorkbookSnapshots(160);
         await broadcastCurrentWorkbookSnapshot();
         loadSharedWorkbookBridge();
-        const extList = Object.keys(appState.externalWorkbooks).map((wbKey) => {
-          const wb = appState.externalWorkbooks[wbKey];
-          const sheetSummaries = Object.keys(wb.sheets || {}).map((sName) => {
-            const s = wb.sheets[sName];
-            const synced = (s.values && s.values.length) || 0;
-            const total = s.rowCount || synced;
+
+        const compactHeadersList = (hdrArr) => {
+          const raw = Array.isArray(hdrArr) ? hdrArr.map(h => String(h ?? '').replace(/\s+/g, ' ').trim()) : [];
+          if (raw.length <= 10) return raw;
+          return [...raw.slice(0, 8), `... (+${raw.length - 8} more, total ${raw.length} cols)`];
+        };
+        const seenSchemaSigs = new Map();
+        const summarizeSheetMeta = (wbLabel, sName, sObj) => {
+          const synced = (sObj && sObj.values && sObj.values.length) || 0;
+          const total = (sObj && sObj.rowCount) || synced;
+          const cols = (sObj && sObj.columnCount) || (sObj && sObj.values && sObj.values[0] ? sObj.values[0].length : 0);
+          const hdrRow = (sObj && sObj.values && sObj.values[0]) || [];
+          const sig = hdrRow.map(h => String(h ?? '').trim()).join('|');
+          const sigMatch = sig && seenSchemaSigs.get(sig);
+          if (sig && !sigMatch) seenSchemaSigs.set(sig, `${wbLabel}!${sName}`);
+          return {
+            sheetName: sName,
+            dimensions: `${total}x${cols}`,
+            syncedRows: synced,
+            isPartialSync: total > synced,
+            ...(sigMatch
+              ? { headersMatch: sigMatch, columnCount: cols }
+              : { headersPreview: compactHeadersList(hdrRow) })
+          };
+        };
+
+        // Include active workbook's own sheets concisely so consolidation/discovery sees active + external together
+        const activeBridge = safeStorageGet(STORAGE_KEYS.CROSS_WORKBOOK_BRIDGE, {})[appState.currentWorkbookName];
+        const activeSheetsSummary = Object.keys((activeBridge && activeBridge.sheets) || {})
+          .filter(n => n !== PROBE_TEMP_SHEET_NAME)
+          .map(sName => summarizeSheetMeta(appState.currentWorkbookName || 'ACTIVE', sName, activeBridge.sheets[sName]));
+
+        const extList = Object.keys(appState.externalWorkbooks)
+          .filter(wbKey => !isSameWorkbookName(wbKey, appState.currentWorkbookName))
+          .map((wbKey) => {
+            const wb = appState.externalWorkbooks[wbKey];
+            const sheetSummaries = Object.keys(wb.sheets || {})
+              .filter(n => n !== PROBE_TEMP_SHEET_NAME)
+              .map(sName => summarizeSheetMeta(wb.workbookName || wbKey, sName, wb.sheets[sName]));
             return {
-              sheetName: sName,
-              dimensions: `${total}x${s.columnCount || 0}`,
-              syncedRows: synced,
-              isPartialSync: total > synced,
-              headersRow1: (s.values && s.values[0]) || []
+              workbookName: wb.workbookName || wbKey,
+              source: wb.source,
+              updatedAt: wb.updatedAt,
+              allSheetNames: (wb.sheetNames || Object.keys(wb.sheets || {})).filter(n => n !== PROBE_TEMP_SHEET_NAME),
+              sheets: sheetSummaries
             };
           });
-          return {
-            workbookName: wb.workbookName || wbKey,
-            source: wb.source,
-            updatedAt: wb.updatedAt,
-            allSheetNames: wb.sheetNames || Object.keys(wb.sheets || {}),
-            sheets: sheetSummaries
-          };
-        });
         return {
           activeWorkbook: appState.currentWorkbookName,
+          activeWorkbookSheetNames: (appState.workbookSheetNames || []).filter(n => n !== PROBE_TEMP_SHEET_NAME),
+          activeWorkbookSheets: activeSheetsSummary,
           externalWorkbooksCount: extList.length,
           externalWorkbooks: extList
         };
@@ -6719,7 +7076,7 @@
           }
           const fullValues = sheetObj.values || [];
           const totalRowsInSheet = sheetObj.rowCount || fullValues.length;
-          if (coords && coords.startRow >= fullValues.length && appState.isExcelHost) {
+          if (coords && coords.startRow >= fullValues.length && appState.isExcelHost && !isSameWorkbookName(matchedWb.workbookName, appState.currentWorkbookName)) {
             const tailProbe = await tryReadOpenExcelWorkbookViaFormulaLink(
               matchedWb.workbookName || args.workbookName,
               targetSheetName,
@@ -6749,15 +7106,14 @@
             cachedRowsAvailable: fullValues.length,
             isPartialSnapshot: fullValues.length < totalRowsInSheet,
             rowCountReturned: rows.length,
-            compactRows: buildCompactSheetRowsRepresentation(rows, null, 150, startRowNum, startColIdx)
+            compactRows: buildCompactSheetRowsRepresentation(rows, null, 150, startRowNum, startColIdx),
+            tip: 'For wide sheets or copying all rows across workbooks without truncation, call consolidate_workbooks_or_sheets or use hub.fetchSheetValues inside execute_custom_officejs.'
           };
         }
 
-        const linkProbe = await tryReadOpenExcelWorkbookViaFormulaLink(
-          args.workbookName,
-          args.sheetName || 'Sheet1',
-          args.rangeAddress || 'A1:K40'
-        );
+        const linkProbe = !isSameWorkbookName(args.workbookName, appState.currentWorkbookName)
+          ? await tryReadOpenExcelWorkbookViaFormulaLink(args.workbookName, args.sheetName || 'Sheet1', args.rangeAddress || 'A1:K40')
+          : null;
         if (linkProbe) {
           return linkProbe;
         }
@@ -6765,7 +7121,7 @@
         return {
           status: 'external_workbook_needs_attachment_or_sync',
           requestedWorkbook: args.workbookName,
-          currentlyConnectedWorkbooks: Object.keys(appState.externalWorkbooks),
+          currentlyConnectedWorkbooks: Object.keys(appState.externalWorkbooks).filter(k => !isSameWorkbookName(k, appState.currentWorkbookName)),
           actionRequired: `Click the "📎" button below the chat box to attach "${args.workbookName}" (or keep its AI Assistant sidebar open).`
         };
       }
@@ -6795,7 +7151,7 @@
           while (copy.length < maxCols) copy.push('');
           return copy;
         });
-        const destSheetName = (args.targetSheetName || srcName || 'Imported_Sheet').slice(0, 30);
+        const destSheetName = (args.targetSheetName || srcName || 'Imported_Sheet').slice(0, 31);
         const endColLet = indexToColLetter(maxCols - 1);
 
         await executeExcelTool({ name: 'manage_worksheet', args: { action: 'create', sheetName: destSheetName } });
@@ -6822,8 +7178,468 @@
         };
       }
 
+      if (name === 'consolidate_workbooks_or_sheets') {
+        await requestFreshCrossWorkbookSnapshots(160);
+        await broadcastCurrentWorkbookSnapshot();
+        loadSharedWorkbookBridge();
+
+        const destSheetName = String(args.outputSheetName || 'Consolidated_Report').trim().slice(0, 31) || 'Consolidated_Report';
+        const addSourceCol = args.addSourceColumn !== false;
+        const excludeRepeatedHeaders = args.excludeRepeatedHeaders !== false;
+        const excludeSummaryRows = Boolean(args.excludeSummaryRows);
+        const clearExisting = args.clearExisting !== false;
+        const freezeTopRow = args.freezeTopRow !== false;
+        const filterStr = String(args.sheetNameFilter || '').trim().toLowerCase();
+        const requestedCols = Array.isArray(args.columns) && args.columns.length > 0
+          ? args.columns.map(c => String(c || '').trim()).filter(Boolean)
+          : null;
+
+        // Read all active workbook sheets up front cleanly so active workbook sheets never get truncated
+        const activeSheetsMap = {};
+        const activeRealSheetNames = [];
+        let activeDefaultSheetName = appState.activeWorksheetName || '';
+        if (appState.isExcelHost && window.Excel && typeof window.Excel.run === 'function') {
+          await window.Excel.run(async (context) => {
+            const sheets = context.workbook.worksheets;
+            const act = sheets.getActiveWorksheet();
+            sheets.load('items/name');
+            act.load('name');
+            await context.sync();
+            activeDefaultSheetName = act.name;
+            const toRead = sheets.items.filter(s => s.name !== PROBE_TEMP_SHEET_NAME && s.name !== destSheetName);
+            const loaded = toRead.map(s => {
+              const ur = s.getUsedRangeOrNullObject();
+              ur.load(['isNullObject', 'values', 'numberFormat', 'rowCount', 'columnCount']);
+              return { name: s.name, ur };
+            });
+            await context.sync();
+            for (const item of loaded) {
+              activeRealSheetNames.push(item.name);
+              if (!item.ur.isNullObject && Array.isArray(item.ur.values) && item.ur.values.length > 0) {
+                activeSheetsMap[item.name] = {
+                  rowCount: item.ur.rowCount || item.ur.values.length,
+                  columnCount: item.ur.columnCount || (item.ur.values[0] ? item.ur.values[0].length : 0),
+                  values: item.ur.values,
+                  numberFormatsRow: extractSampleNumberFormatRow(item.ur.numberFormat)
+                };
+              }
+            }
+          });
+        } else if (typeof virtualSheet === 'object' && Array.isArray(virtualSheet.values)) {
+          const vName = virtualSheet.name || 'Sheet1';
+          activeRealSheetNames.push(vName);
+          activeSheetsMap[vName] = {
+            rowCount: virtualSheet.values.length,
+            columnCount: virtualSheet.values[0] ? virtualSheet.values[0].length : 0,
+            values: virtualSheet.values,
+            numberFormatsRow: []
+          };
+          Object.keys(appState.virtualExtraSheets || {}).forEach(sn => {
+            const es = appState.virtualExtraSheets[sn];
+            if (es && Array.isArray(es.values) && sn !== destSheetName) {
+              activeRealSheetNames.push(sn);
+              activeSheetsMap[sn] = {
+                rowCount: es.values.length,
+                columnCount: es.values[0] ? es.values[0].length : 0,
+                values: es.values,
+                numberFormatsRow: es.numberFormatsRow || []
+              };
+            }
+          });
+        }
+
+        // Resolve source list (explicit sources OR smart auto-discovery across active + open workbooks)
+        let sourceSpecs = [];
+        if (Array.isArray(args.sources) && args.sources.length > 0) {
+          sourceSpecs = args.sources.map(s => ({
+            workbookName: s.workbookName || 'ACTIVE',
+            sheetName: s.sheetName || '',
+            label: s.label || ''
+          }));
+        } else {
+          const extKeys = Object.keys(appState.externalWorkbooks).filter(k => !isSameWorkbookName(k, appState.currentWorkbookName));
+          const activeDataNames = Object.keys(activeSheetsMap).filter(n => !/consolidat/i.test(n));
+          // Pick most-common report sheet name across active + open workbooks when filterStr is omitted
+          let preferredSheet = filterStr;
+          if (!preferredSheet) {
+            if (extKeys.length > 0) {
+              const nameCounts = new Map();
+              for (const sName of activeDataNames) {
+                const k = sName.toLowerCase();
+                nameCounts.set(k, (nameCounts.get(k) || 0) + 1);
+              }
+              for (const wbKey of extKeys) {
+                const wb = appState.externalWorkbooks[wbKey];
+                const seenInWb = new Set();
+                const names = (wb && wb.sheetNames) || Object.keys((wb && wb.sheets) || {});
+                for (const sName of names) {
+                  const k = String(sName || '').toLowerCase();
+                  if (!k || k === PROBE_TEMP_SHEET_NAME.toLowerCase() || /consolidat/i.test(k) || seenInWb.has(k)) continue;
+                  seenInWb.add(k);
+                  nameCounts.set(k, (nameCounts.get(k) || 0) + 1);
+                }
+              }
+              let bestScore = 1;
+              for (const [k, cnt] of nameCounts.entries()) {
+                if (cnt > bestScore) { bestScore = cnt; preferredSheet = k; }
+              }
+            }
+            if (!preferredSheet) {
+              preferredSheet = (activeSheetsMap[activeDefaultSheetName] && !/consolidat/i.test(activeDefaultSheetName)
+                ? activeDefaultSheetName
+                : (activeDataNames[0] || '')).toLowerCase();
+            }
+          }
+
+          const activeStem = normalizeWorkbookLookupKey(appState.currentWorkbookName).replace(/[\s_-]*(?:19|20)\d{2}[\s_-]*/g, '').replace(/[^a-z]+/g, '');
+          for (const sName of activeDataNames) {
+            if (filterStr && !sName.toLowerCase().includes(filterStr)) continue;
+            if (!filterStr && extKeys.length > 0 && preferredSheet && sName.toLowerCase() !== preferredSheet) {
+              const extHasMatch = extKeys.some(ek => {
+                const wb = appState.externalWorkbooks[ek];
+                const names = (wb && wb.sheetNames) || Object.keys((wb && wb.sheets) || {});
+                return names.some(en => en.toLowerCase() === preferredSheet);
+              });
+              if (extHasMatch) continue;
+            }
+            sourceSpecs.push({ workbookName: 'ACTIVE', sheetName: sName, label: '' });
+          }
+
+          for (const wbKey of extKeys) {
+            const wb = appState.externalWorkbooks[wbKey];
+            const candidateNames = (wb && Array.isArray(wb.sheetNames) && wb.sheetNames.length
+              ? wb.sheetNames
+              : Object.keys((wb && wb.sheets) || {})).filter(n => n !== PROBE_TEMP_SHEET_NAME && n !== destSheetName);
+            let picked = [];
+            if (filterStr) {
+              picked = candidateNames.filter(n => n.toLowerCase().includes(filterStr));
+            } else if (preferredSheet) {
+              picked = candidateNames.filter(n => n.toLowerCase() === preferredSheet);
+              if (picked.length === 0) {
+                picked = candidateNames.filter(n => n.toLowerCase().includes(preferredSheet));
+              }
+              if (picked.length === 0 && activeStem.length >= 4) {
+                const wbStem = normalizeWorkbookLookupKey(wb.workbookName || wbKey).replace(/[\s_-]*(?:19|20)\d{2}[\s_-]*/g, '').replace(/[^a-z]+/g, '');
+                if (wbStem && (wbStem === activeStem || wbStem.includes(activeStem) || activeStem.includes(wbStem))) {
+                  picked = candidateNames.slice(0, 1);
+                }
+              }
+            } else {
+              picked = candidateNames.slice(0, 1);
+            }
+            for (const pName of picked) {
+              sourceSpecs.push({ workbookName: wb.workbookName || wbKey, sheetName: pName, label: '' });
+            }
+          }
+        }
+
+        if (sourceSpecs.length === 0) {
+          return {
+            error: 'No matching source sheets found across the active workbook or connected external workbooks.',
+            activeSheets: activeRealSheetNames,
+            externalWorkbooks: Object.keys(appState.externalWorkbooks)
+          };
+        }
+
+        // Load full datasets for all resolved sources before entering write step
+        const loadedSources = [];
+        for (const spec of sourceSpecs) {
+          const isLocal = /^active$/i.test(String(spec.workbookName || '').trim()) || isSameWorkbookName(spec.workbookName, appState.currentWorkbookName);
+          if (isLocal) {
+            const sKey = (spec.sheetName && activeRealSheetNames.find(n => n.toLowerCase() === spec.sheetName.toLowerCase())) || activeRealSheetNames[0];
+            const localData = sKey ? activeSheetsMap[sKey] : null;
+            if (localData && Array.isArray(localData.values) && localData.values.length > 0) {
+              loadedSources.push({
+                workbookName: appState.currentWorkbookName || 'Active_Workbook.xlsx',
+                sheetName: sKey,
+                isLocal: true,
+                explicitLabel: spec.label,
+                values: localData.values,
+                numberFormatsRow: localData.numberFormatsRow || [],
+                totalRows: localData.rowCount || localData.values.length,
+                isComplete: true
+              });
+            }
+          } else {
+            const wb = await ensureExternalSheetLoaded(spec.workbookName, spec.sheetName, Infinity);
+            if (!wb || !wb.sheets) {
+              loadedSources.push({ workbookName: spec.workbookName, sheetName: spec.sheetName || '(first)', missing: true });
+              continue;
+            }
+            const sNames = Object.keys(wb.sheets);
+            const sKey = (spec.sheetName && sNames.find(s => s.toLowerCase() === spec.sheetName.toLowerCase())) || sNames[0];
+            const sObj = sKey ? wb.sheets[sKey] : null;
+            if (!sObj || !Array.isArray(sObj.values) || sObj.values.length === 0) {
+              loadedSources.push({ workbookName: wb.workbookName, sheetName: sKey || spec.sheetName, missing: true });
+              continue;
+            }
+            loadedSources.push({
+              workbookName: wb.workbookName,
+              sheetName: sKey,
+              isLocal: false,
+              explicitLabel: spec.label,
+              values: sObj.values,
+              numberFormatsRow: Array.isArray(sObj.numberFormatsRow) ? sObj.numberFormatsRow : [],
+              totalRows: sObj.rowCount || sObj.values.length,
+              isComplete: sObj.values.length >= (sObj.rowCount || sObj.values.length)
+            });
+          }
+        }
+
+        const validSources = loadedSources.filter(s => !s.missing && Array.isArray(s.values) && s.values.length > 0);
+        if (validSources.length === 0) {
+          return {
+            error: 'Could not read non-empty rows from the specified source workbooks/sheets.',
+            details: loadedSources
+          };
+        }
+
+        // Sort sources chronologically if filenames contain years (e.g. 2023, 2024, 2025, 2026) when auto-discovered
+        if (!Array.isArray(args.sources) || args.sources.length === 0) {
+          validSources.sort((a, b) => {
+            const ya = String(a.workbookName || '').match(/(?:19|20)\d{2}/);
+            const yb = String(b.workbookName || '').match(/(?:19|20)\d{2}/);
+            if (ya && yb && ya[0] !== yb[0]) return Number(ya[0]) - Number(yb[0]);
+            return String(a.workbookName).localeCompare(String(b.workbookName));
+          });
+        }
+
+        // Assign clean source labels (e.g. 2023, 2024, 2025, 2026 if distinct years, else clean filename/sheet)
+        const distinctWbs = new Set(validSources.map(s => s.workbookName));
+        const yearMatches = validSources.map(s => {
+          const m = String(s.explicitLabel || s.workbookName || s.sheetName || '').match(/(?:19|20)\d{2}/);
+          return m ? m[0] : '';
+        });
+        const allDistinctYears = distinctWbs.size > 1 && yearMatches.every(Boolean) && (new Set(yearMatches).size === validSources.length);
+        validSources.forEach((src, i) => {
+          if (src.explicitLabel) src.resolvedLabel = src.explicitLabel;
+          else if (allDistinctYears) src.resolvedLabel = yearMatches[i];
+          else if (distinctWbs.size > 1) src.resolvedLabel = String(src.workbookName).replace(/\.(xlsx|xls|xlsm|xlsb)$/i, '');
+          else src.resolvedLabel = src.sheetName;
+        });
+
+        const autoSrcHeader = args.sourceColumnName
+          ? String(args.sourceColumnName).trim()
+          : (allDistinctYears ? 'Year' : (distinctWbs.size > 1 ? 'Source Workbook' : 'Source Sheet'));
+
+        // Build unified header list (aligns columns across workbooks by trimmed header name)
+        const firstHeaders = (validSources[0].values[0] || []).map((h, ci) => {
+          const txt = String(h ?? '').replace(/\s+/g, ' ').trim();
+          return txt || `Column_${indexToColLetter(ci)}`;
+        });
+        let targetDataHeaders = requestedCols ? [...requestedCols] : [...firstHeaders];
+        if (!requestedCols) {
+          const seenHdrLower = new Set(targetDataHeaders.map(h => h.toLowerCase()));
+          for (let si = 1; si < validSources.length; si++) {
+            const hRow = validSources[si].values[0] || [];
+            for (const cell of hRow) {
+              const txt = String(cell ?? '').replace(/\s+/g, ' ').trim();
+              if (txt && !seenHdrLower.has(txt.toLowerCase())) {
+                seenHdrLower.add(txt.toLowerCase());
+                targetDataHeaders.push(txt);
+              }
+            }
+          }
+        }
+
+        const outHeaders = addSourceCol ? [autoSrcHeader, ...targetDataHeaders] : [...targetDataHeaders];
+        const totalCols = outHeaders.length;
+        const outRows = [outHeaders];
+        const colFormats = Array(totalCols).fill('');
+        if (addSourceCol) colFormats[0] = '@';
+
+        const headerSig = (r) => (r || []).slice(0, 4).map(x => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase()).join('|');
+        const masterHdrSig = headerSig(firstHeaders);
+        const sourcesProcessed = [];
+        const warnings = [];
+        let summaryRowsSkipped = 0;
+
+        for (const src of validSources) {
+          if (!src.isComplete) {
+            warnings.push(`${src.workbookName}!${src.sheetName}: partial snapshot (${src.values.length}/${src.totalRows} rows)`);
+          }
+          const srcRawHdr = src.values[0] || [];
+          const srcHdrMap = new Map();
+          srcRawHdr.forEach((h, idx) => {
+            const key = String(h ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (key && !srcHdrMap.has(key)) srcHdrMap.set(key, idx);
+          });
+
+          const colMapping = targetDataHeaders.map((th, fallbackIdx) => {
+            const matchedIdx = srcHdrMap.get(th.toLowerCase());
+            return matchedIdx !== undefined ? matchedIdx : (requestedCols ? -1 : fallbackIdx);
+          });
+
+          // Capture column numberFormat hints from this source sheet
+          colMapping.forEach((srcColIdx, outDataIdx) => {
+            if (srcColIdx < 0) return;
+            const outCi = addSourceCol ? outDataIdx + 1 : outDataIdx;
+            if (!colFormats[outCi]) {
+              const fmt = src.numberFormatsRow[srcColIdx];
+              if (fmt && fmt !== 'General' && fmt !== '@') colFormats[outCi] = fmt;
+            }
+          });
+
+          let copiedFromSrc = 0;
+          const startRow = excludeRepeatedHeaders ? 1 : 0;
+          for (let r = startRow; r < src.values.length; r++) {
+            const rawRow = src.values[r] || [];
+            if (!rawRow.some(cell => cell !== '' && cell !== null && cell !== undefined)) continue;
+            if (excludeRepeatedHeaders && r > 0 && masterHdrSig && headerSig(rawRow) === masterHdrSig) continue;
+
+            const firstNonEmpty = String(rawRow.find(c => c !== '' && c !== null && c !== undefined) ?? '').trim();
+            if (excludeSummaryRows && /^(summary|total|grand\s*total|sub\s*total)$/i.test(firstNonEmpty)) {
+              summaryRowsSkipped++;
+              continue;
+            }
+
+            const mappedCells = colMapping.map((srcColIdx, outDataIdx) => {
+              const val = (srcColIdx >= 0 && srcColIdx < rawRow.length) ? rawRow[srcColIdx] : '';
+              if (val === null || val === undefined) return '';
+              if (typeof val === 'number' || typeof val === 'boolean') {
+                // Infer mm/dd/yyyy number format if a date column holds Excel serial integers and no explicit format was captured
+                const outCi = addSourceCol ? outDataIdx + 1 : outDataIdx;
+                if (typeof val === 'number' && !colFormats[outCi] && /date/i.test(targetDataHeaders[outDataIdx] || '') && val >= 25000 && val <= 75000) {
+                  colFormats[outCi] = 'mm/dd/yyyy';
+                }
+                return val;
+              }
+              return String(val);
+            });
+
+            outRows.push(addSourceCol ? [src.resolvedLabel, ...mappedCells] : mappedCells);
+            copiedFromSrc++;
+          }
+
+          sourcesProcessed.push({
+            workbookName: src.workbookName,
+            sheetName: src.sheetName,
+            label: src.resolvedLabel,
+            rowsCopied: copiedFromSrc,
+            totalSourceRows: src.totalRows
+          });
+        }
+
+        const totalRowsWritten = outRows.length;
+        const dataRowsWritten = totalRowsWritten - 1;
+        const endColLet = indexToColLetter(totalCols - 1);
+        const writtenRangeA1 = `A1:${endColLet}${totalRowsWritten}`;
+
+        if (appState.isExcelHost && window.Excel && typeof window.Excel.run === 'function') {
+          await window.Excel.run(async (context) => {
+            const sheets = context.workbook.worksheets;
+            const existing = sheets.getItemOrNullObject(destSheetName);
+            existing.load('isNullObject,name');
+            await context.sync();
+
+            let destSheet;
+            if (!existing.isNullObject) {
+              try {
+                const prevUr = existing.getUsedRangeOrNullObject();
+                prevUr.load(['isNullObject', 'address', 'formulas']);
+                await context.sync();
+                if (!prevUr.isNullObject && Array.isArray(prevUr.formulas)) {
+                  appState.undoStack.push({
+                    isExcel: true,
+                    sheetName: destSheetName,
+                    rangeAddress: prevUr.address.replace(/^.*!/, ''),
+                    clearBeforeRestore: true,
+                    formulas: prevUr.formulas
+                  });
+                }
+              } catch (_) {}
+              destSheet = existing;
+              if (clearExisting) {
+                try {
+                  if (destSheet.charts) {
+                    destSheet.charts.load('items');
+                    await context.sync();
+                    (destSheet.charts.items || []).forEach(ch => { try { ch.delete(); } catch (_) {} });
+                  }
+                } catch (_) {}
+                try {
+                  const prevUr = destSheet.getUsedRangeOrNullObject();
+                  prevUr.load('isNullObject');
+                  await context.sync();
+                  if (!prevUr.isNullObject) prevUr.clear();
+                } catch (_) {}
+              }
+            } else {
+              destSheet = sheets.add(destSheetName);
+              appState.undoStack.push({ isExcel: true, deleteSheetName: destSheetName });
+            }
+            destSheet.activate();
+            await context.sync();
+
+            // Write normalized rows in 1,500-row chunks directly to destination sheet
+            const WRITE_CHUNK = 1500;
+            for (let rStart = 0; rStart < outRows.length; rStart += WRITE_CHUNK) {
+              const chunk = outRows.slice(rStart, rStart + WRITE_CHUNK);
+              const addr = `A${rStart + 1}:${endColLet}${rStart + chunk.length}`;
+              destSheet.getRange(addr).values = chunk;
+            }
+
+            // Apply clean header styling (without KPI/dashboard clutter) & preserve date/currency formats
+            try {
+              const hdrRng = destSheet.getRange(`A1:${endColLet}1`);
+              hdrRng.format.fill.color = '#1e293b';
+              hdrRng.format.font.color = '#ffffff';
+              hdrRng.format.font.bold = true;
+            } catch (_) {}
+
+            if (dataRowsWritten > 0) {
+              for (let ci = 0; ci < totalCols; ci++) {
+                const fmt = colFormats[ci];
+                if (!fmt) continue;
+                try {
+                  const cLet = indexToColLetter(ci);
+                  const colRng = destSheet.getRange(`${cLet}2:${cLet}${totalRowsWritten}`);
+                  colRng.numberFormat = Array.from({ length: dataRowsWritten }, () => [fmt]);
+                } catch (_) {}
+              }
+            }
+
+            if (freezeTopRow) {
+              try {
+                if (destSheet.freezePanes) {
+                  try { destSheet.freezePanes.unfreeze(); } catch (_) {}
+                  destSheet.freezePanes.freezeRows(1);
+                }
+              } catch (_) {}
+            }
+
+            try {
+              destSheet.getRange(writtenRangeA1).format.autofitColumns();
+            } catch (_) {}
+
+            await context.sync();
+          });
+        } else {
+          // Virtual Sheet Fallback
+          appState.undoStack.push({ isExcel: false, virtualSnapshot: JSON.parse(JSON.stringify(virtualSheet)) });
+          virtualSheet.name = destSheetName;
+          virtualSheet.values = outRows;
+          virtualSheet.formulas = outRows.map(r => r.map(c => (typeof c === 'string' && c.startsWith('=') ? c : '')));
+        }
+
+        return {
+          status: 'consolidated_locally',
+          outputSheetName: destSheetName,
+          rangeWritten: `'${destSheetName}'!${writtenRangeA1}`,
+          totalRowsWritten,
+          dataRowsWritten,
+          totalColumns: totalCols,
+          ...(addSourceCol ? { sourceColumnAdded: autoSrcHeader } : {}),
+          ...(excludeSummaryRows ? { summaryRowsSkipped } : {}),
+          sourcesProcessed,
+          headersPreview: outHeaders.slice(0, 12),
+          sampleFirstDataRow: dataRowsWritten > 0 ? outRows[1].slice(0, 14) : [],
+          ...(warnings.length ? { warnings } : {})
+        };
+      }
+
       const readRawMatrixFromWorkbook = async (workbookName = 'ACTIVE', sheetName = '', rangeAddr = '') => {
-        if (/^active$/i.test(workbookName || 'ACTIVE')) {
+        if (/^active$/i.test(workbookName || 'ACTIVE') || isSameWorkbookName(workbookName, appState.currentWorkbookName)) {
           if (appState.isExcelHost && window.Excel && typeof window.Excel.run === 'function') {
             return await window.Excel.run(async (context) => {
               const sheets = context.workbook.worksheets;
@@ -6906,13 +7722,48 @@
         };
       }
 
+      if (name === 'execute_custom_officejs') {
+        const scriptTxt = String(args.asyncFunctionBody || '');
+        if (/\bcontext\.activeSheet\b/.test(scriptTxt)) {
+          return {
+            status: 'invalid_officejs_api',
+            message: 'context.activeSheet does not exist in Excel Office.js. Use context.workbook.worksheets.getActiveWorksheet().'
+          };
+        }
+        if (/\.load\s*\([^)]*['"`]usedRange(?:\/|['"`])|\.[ \t]*usedRange\b/.test(scriptTxt)) {
+          return {
+            status: 'invalid_officejs_api',
+            message: 'Worksheet has no .usedRange property in Office.js! Use: const ur = sheet.getUsedRangeOrNullObject(); ur.load(["isNullObject","values","formulas","rowCount","columnCount"]); await context.sync();'
+          };
+        }
+        if (/\.getRange\s*\(\s*\)/.test(scriptTxt)) {
+          return {
+            status: 'invalid_officejs_api',
+            message: 'sheet.getRange() requires an A1 address like sheet.getRange("A1:M10"). To clear or read the sheet use sheet.getUsedRangeOrNullObject().'
+          };
+        }
+        const urVars = [...scriptTxt.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*\.getUsedRange/g)].map(m => m[1]);
+        const overwritesFullUsed = urVars.some(v => new RegExp(`\\b${v}\\.(?:values|formulas)\\s*=`).test(scriptTxt))
+          || /\.getUsedRange(?:OrNullObject)?\([^)]*\)\.(?:values|formulas)\s*=/.test(scriptTxt);
+        if (overwritesFullUsed) {
+          return {
+            status: 'blocked_to_protect_formulas',
+            message: 'SAFETY BLOCK: Overwriting whole usedRange.values destroys SUBTOTAL/SUMIF/TEXT formulas in untouched columns! Update ONLY exact target column(s) via sheet.getRange("Q9:R7299").values or sheet.getRangeByIndexes(startRow0, targetCol0, count, 1).values.'
+          };
+        }
+        if (/\bhub\b/.test(scriptTxt)) {
+          await requestFreshCrossWorkbookSnapshots(120);
+          loadSharedWorkbookBridge();
+        }
+      }
+
       // Branch A: Live Microsoft Excel Host via Office.js
       if (appState.isExcelHost && window.Excel && typeof window.Excel.run === 'function') {
         return await window.Excel.run(async (context) => {
           const sheets = context.workbook.worksheets;
           const parsedAddr = extractSheetAndCleanAddress(
             args.sheetName,
-            args.rangeAddress || args.sourceRangeAddress || 'A1'
+            args.rangeAddress || args.address || args.range || args.sourceRangeAddress || 'A1'
           );
 
           const activeSheetObj = sheets.getActiveWorksheet();
@@ -6964,7 +7815,20 @@
             wb.load('name');
             sheets.load('items/name');
             activeSheetObj.load('name');
-            const activeUr = activeSheetObj.getUsedRangeOrNullObject();
+            await context.sync();
+
+            if (sheets.items.some(s => s.name === PROBE_TEMP_SHEET_NAME)) {
+              await cleanupLingeringProbeSheets(context, sheets);
+              sheets.load('items/name');
+              await context.sync();
+            }
+
+            const realSheetItems = sheets.items.filter(s => s.name !== PROBE_TEMP_SHEET_NAME);
+            const auditedActiveSheet = (activeSheetObj.name === PROBE_TEMP_SHEET_NAME && realSheetItems.length > 0)
+              ? realSheetItems[0]
+              : activeSheetObj;
+            if (auditedActiveSheet !== activeSheetObj) auditedActiveSheet.load('name');
+            const activeUr = auditedActiveSheet.getUsedRangeOrNullObject();
             activeUr.load(['isNullObject', 'address', 'rowCount', 'columnCount', 'values', 'formulas']);
             await context.sync();
 
@@ -6977,7 +7841,7 @@
               const compactRows = activeUr.isNullObject
                 ? []
                 : buildCompactSheetRowsRepresentation(activeUr.values, activeUr.formulas, previewLimit);
-              const allOtherTabs = sheets.items.map(s => s.name).filter(n => n !== activeSheetObj.name);
+              const allOtherTabs = realSheetItems.map(s => s.name).filter(n => n !== auditedActiveSheet.name);
               const otherTabsDisplay = allOtherTabs.length > 25
                 ? [...allOtherTabs.slice(0, 25), `(+${allOtherTabs.length - 25} more tabs)`]
                 : allOtherTabs;
@@ -6985,7 +7849,7 @@
               return {
                 mode: 'ACTIVE_SHEET_ONLY',
                 activeWorkbookName: appState.currentWorkbookName,
-                activeWorksheet: activeSheetObj.name,
+                activeWorksheet: auditedActiveSheet.name,
                 otherWorksheetNamesOnly: otherTabsDisplay,
                 usedRangeAddress: activeUr.isNullObject ? 'Empty' : activeUr.address,
                 dimensions: activeUr.isNullObject ? '0x0' : `${activeUr.rowCount}x${activeUr.columnCount}`,
@@ -6993,14 +7857,14 @@
                 previewRowsShown: compactRows.length,
                 activeSheetRows: compactRows,
                 note: activeUr.rowCount > previewLimit
-                  ? `Showing ${previewLimit}/${activeUr.rowCount} rows. For ITC reco call reconcile_itc_books_vs_2b; for bulk writes use targeted column getRange in execute_custom_officejs.`
+                  ? `Showing ${previewLimit}/${activeUr.rowCount} rows. For ITC reco call reconcile_itc_books_vs_2b; for multi-workbook/sheet combining call consolidate_workbooks_or_sheets; for bulk edits use targeted column getRange in execute_custom_officejs.`
                   : 'Other tabs unread to save tokens.'
               };
             }
 
             // Full All-Sheets Scan (only when explicitly toggled or requested)
             const sheetUsedRanges = {};
-            for (const s of sheets.items) {
+            for (const s of realSheetItems) {
               const ur = s.getUsedRangeOrNullObject();
               ur.load(['isNullObject', 'address', 'rowCount', 'columnCount', 'values', 'formulas']);
               sheetUsedRanges[s.name] = ur;
@@ -7008,13 +7872,13 @@
             await context.sync();
 
             const allSheetsOverview = {};
-            for (const s of sheets.items) {
+            for (const s of realSheetItems) {
               const ur = sheetUsedRanges[s.name];
               if (ur.isNullObject) {
                 allSheetsOverview[s.name] = { empty: true };
                 continue;
               }
-              const isActive = s.name === activeSheetObj.name;
+              const isActive = s.name === auditedActiveSheet.name;
               allSheetsOverview[s.name] = {
                 isActive,
                 usedRangeAddress: ur.address,
@@ -7026,7 +7890,7 @@
             return {
               mode: 'ALL_SHEETS_SCAN',
               activeWorkbookName: appState.currentWorkbookName,
-              activeWorksheet: activeSheetObj.name,
+              activeWorksheet: auditedActiveSheet.name,
               sheetsDataMap: allSheetsOverview
             };
           }
@@ -7093,8 +7957,21 @@
           if (name === 'write_excel_range_or_formula') {
             const targetRange = targetSheet.getRange(parsedAddr.cleanAddress);
             targetSheet.load('name');
-            targetRange.load('formulas');
+            targetRange.load(['formulas', 'rowCount', 'columnCount']);
             await context.sync();
+
+            const rawInput = args.valuesOrFormulas !== undefined
+              ? args.valuesOrFormulas
+              : (args.values !== undefined ? args.values : (args.data !== undefined ? args.data : args.rows));
+            let rawMatrix = Array.isArray(rawInput) ? rawInput : [[rawInput ?? '']];
+            rawMatrix = rawMatrix.map(r => (Array.isArray(r) ? r : [r]));
+            if (Number.isFinite(targetRange.rowCount) && Number.isFinite(targetRange.columnCount)
+                && (rawMatrix.length !== targetRange.rowCount || (rawMatrix[0] && rawMatrix[0].length !== targetRange.columnCount))) {
+              return {
+                error: `Dimension mismatch: range "${parsedAddr.cleanAddress}" is ${targetRange.rowCount}x${targetRange.columnCount}, but provided data is ${rawMatrix.length}x${rawMatrix[0] ? rawMatrix[0].length : 0}. Pass matching rangeAddress and valuesOrFormulas.`
+              };
+            }
+
             appState.undoStack.push({
               isExcel: true,
               sheetName: targetSheet.name,
@@ -7102,7 +7979,6 @@
               formulas: targetRange.formulas
             });
 
-            const rawMatrix = Array.isArray(args.valuesOrFormulas) ? args.valuesOrFormulas : [[]];
             const hasAnyFormula = rawMatrix.some(row => Array.isArray(row) && row.some(c => typeof c === 'string' && c.startsWith('=')));
             const hasStringFormula = rawMatrix.some(row => Array.isArray(row) && row.some(c => typeof c === 'string' && c.startsWith('=') && /(&|TEXT\s*\(|CONCAT|LEFT\s*\(|RIGHT\s*\(|MID\s*\()/i.test(c)));
             if (hasAnyFormula) {
@@ -7428,9 +8304,23 @@
               return { status: 'worksheet_renamed', oldName: args.sheetName, newName: args.newSheetName };
             }
             if (args.action === 'freeze_top_row') {
-              targetSheet.freezePanes.freezeRows(1);
+              targetSheet.load('name');
               await context.sync();
-              return { status: 'froze_top_row', sheetName: args.sheetName };
+              try {
+                if (typeof targetSheet.activate === 'function') targetSheet.activate();
+                if (targetSheet.freezePanes) {
+                  try { targetSheet.freezePanes.unfreeze(); } catch (_) {}
+                  targetSheet.freezePanes.freezeRows(1);
+                }
+                await context.sync();
+                return { status: 'froze_top_row', sheetName: targetSheet.name };
+              } catch (freezeErr) {
+                return {
+                  status: 'freeze_panes_skipped',
+                  sheetName: targetSheet.name,
+                  note: freezeErr.message || 'Freeze panes not applied by host'
+                };
+              }
             }
           }
 
@@ -7911,7 +8801,12 @@
                 }
               } catch (_) {}
               dashSheet = existingSheet;
-              try { dashSheet.getRange().clear(); } catch (_) {}
+              try {
+                const prevUr = dashSheet.getUsedRangeOrNullObject();
+                prevUr.load('isNullObject');
+                await context.sync();
+                if (!prevUr.isNullObject) prevUr.clear();
+              } catch (_) {}
             } else {
               dashSheet = sheets.add(targetName);
             }
@@ -8091,24 +8986,44 @@
 
       if (name === 'execute_custom_officejs') {
             const code = String(args.asyncFunctionBody || '');
-            if (/\bcontext\.activeSheet\b/.test(code)) {
-              return {
-                status: 'invalid_officejs_api',
-                message: 'context.activeSheet does not exist in Excel Office.js. Use context.workbook.worksheets.getActiveWorksheet().'
-              };
-            }
-            const urVars = [...code.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*\.getUsedRange/g)].map(m => m[1]);
-            const overwritesFullUsed = urVars.some(v => new RegExp(`\\b${v}\\.(?:values|formulas)\\s*=`).test(code))
-              || /\.getUsedRange(?:OrNullObject)?\([^)]*\)\.(?:values|formulas)\s*=/.test(code);
-            if (overwritesFullUsed) {
-              return {
-                status: 'blocked_to_protect_formulas',
-                message: 'SAFETY BLOCK: Overwriting whole usedRange.values destroys SUBTOTAL/SUMIF/TEXT formulas in untouched columns! Update ONLY exact target column(s) via sheet.getRange("Q9:R7299").values or sheet.getRangeByIndexes(startRow0, targetCol0, count, 1).values.'
-              };
-            }
+            const hub = {
+              activeWorkbookName: appState.currentWorkbookName,
+              listWorkbooks: () => Object.keys(appState.externalWorkbooks || {})
+                .filter(k => !isSameWorkbookName(k, appState.currentWorkbookName))
+                .map(k => {
+                  const wb = appState.externalWorkbooks[k];
+                  return {
+                    workbookName: wb.workbookName || k,
+                    source: wb.source,
+                    sheetNames: (wb.sheetNames || Object.keys(wb.sheets || {})).filter(n => n !== PROBE_TEMP_SHEET_NAME),
+                    sheets: wb.sheets || {}
+                  };
+                }),
+              getSheetValues: (wbName, shName = '') => {
+                const wb = findExternalWorkbookMatch(wbName);
+                if (!wb || !wb.sheets) return [];
+                const sNames = Object.keys(wb.sheets);
+                const key = (shName && sNames.find(s => s.toLowerCase() === shName.toLowerCase())) || sNames[0];
+                return (key && wb.sheets[key] && wb.sheets[key].values) || [];
+              },
+              fetchSheetValues: async (wbName, shName = '') => {
+                if (!wbName || /^active$/i.test(String(wbName).trim()) || isSameWorkbookName(wbName, appState.currentWorkbookName)) {
+                  const act = await resolveWorksheetInExcel(context, sheets, shName, activeSheetObj);
+                  const ur = act.getUsedRangeOrNullObject();
+                  ur.load(['isNullObject', 'values', 'numberFormat']);
+                  await context.sync();
+                  return (!ur.isNullObject && Array.isArray(ur.values)) ? ur.values : [];
+                }
+                const wb = await ensureExternalSheetLoaded(wbName, shName, Infinity);
+                if (!wb || !wb.sheets) return [];
+                const sNames = Object.keys(wb.sheets);
+                const key = (shName && sNames.find(s => s.toLowerCase() === shName.toLowerCase())) || sNames[0];
+                return (key && wb.sheets[key] && wb.sheets[key].values) || [];
+              }
+            };
             const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-            const customFn = new AsyncFunction('context', 'Excel', code);
-            const result = await customFn(context, window.Excel);
+            const customFn = new AsyncFunction('context', 'Excel', 'hub', code);
+            const result = await customFn(context, window.Excel, hub);
             await context.sync();
             return {
               status: 'custom_officejs_executed',
@@ -8168,8 +9083,12 @@
 
       if (name === 'write_excel_range_or_formula') {
         appState.undoStack.push({ isExcel: false, virtualSnapshot: JSON.parse(JSON.stringify(virtualSheet)) });
-        const coords = parseA1Range(args.rangeAddress);
-        const matrix = Array.isArray(args.valuesOrFormulas) ? args.valuesOrFormulas : [[String(args.valuesOrFormulas)]];
+        const resolvedAddr = extractSheetAndCleanAddress(args.sheetName, args.rangeAddress || args.address || args.range || 'A1');
+        const coords = parseA1Range(resolvedAddr.cleanAddress);
+        const rawInput = args.valuesOrFormulas !== undefined
+          ? args.valuesOrFormulas
+          : (args.values !== undefined ? args.values : (args.data !== undefined ? args.data : args.rows));
+        const matrix = Array.isArray(rawInput) ? rawInput : [[String(rawInput ?? '')]];
         for (let rOffset = 0; rOffset < matrix.length; rOffset++) {
           const targetRow = coords.startRow + rOffset;
           if (!virtualSheet.values[targetRow]) virtualSheet.values[targetRow] = [];
@@ -8190,7 +9109,7 @@
         recomputeVirtualSheet();
         return {
           status: 'written_to_virtual_sheet',
-          address: args.rangeAddress,
+          address: resolvedAddr.cleanAddress,
           formulasWritten: matrix
         };
       }
@@ -8516,8 +9435,8 @@
         };
       }
 
-      // LITE LOCAL ENGINE FAST-PATH: Deterministic native tools (single-sheet ITC reco, PivotTables, Match IDs, formulas, formatting) need 0 thinking!
-      const liteLocalPatterns = /(pivot|hsn|repeat.*label|tabular|subtotal|match\s*id|\bmatched\b|reconcil.*\b(itc|2b|books|active)\b|#ref|#name|#div|#n\/a|find\s+and\s+replace|format\s+)/i;
+      // LITE LOCAL ENGINE FAST-PATH: Deterministic native tools (single-sheet ITC reco, PivotTables, Match IDs, consolidation, formulas, formatting) need 0 thinking!
+      const liteLocalPatterns = /(pivot|hsn|repeat.*label|tabular|subtotal|match\s*id|\bmatched\b|reconcil.*\b(itc|2b|books|active)\b|consolidat|put.*in\s+one\s+shee|#ref|#name|#div|#n\/a|find\s+and\s+replace|format\s+)/i;
       const hasAttachedWbOrDocs = docCount > 0 || wbCount > 0 || /@\S+\[|gstr.?1|cross.?workbook/i.test(lower);
       if (!hasAttachedWbOrDocs && liteLocalPatterns.test(lower) && !/(report|deck|slides|dashboard|presentation|generate\s+.*image)/i.test(lower)) {
         return {
@@ -9716,6 +10635,7 @@
       'write_excel_range_or_formula',
       'batch_write_excel_ranges',
       'import_external_sheet',
+      'consolidate_workbooks_or_sheets',
       'reconcile_itc_books_vs_2b',
       'create_pivot_table',
       'configure_pivot_table',
@@ -9755,6 +10675,10 @@
       const sheet = a.sheetName ? ` on "${a.sheetName}"` : ' on the active sheet';
       if (fc.name === 'import_external_sheet') {
         return `Import "${a.sourceSheetName || 'first sheet'}" from "${a.workbookName || 'external workbook'}" into sheet "${a.targetSheetName || 'Imported_Sheet'}".`;
+      }
+      if (fc.name === 'consolidate_workbooks_or_sheets') {
+        const cnt = Array.isArray(a.sources) && a.sources.length ? `${a.sources.length} sources` : 'all matching sheets/open workbooks';
+        return `Consolidate ${cnt} directly into sheet "${a.outputSheetName || 'Consolidated_Report'}" (all rows/columns preserved).`;
       }
       if (fc.name === 'reconcile_itc_books_vs_2b') {
         if (a.matchIdsOnly) return `Assign Match IDs in the Match ID column for matched rows${sheet} (formulas preserved).`;
@@ -10683,7 +11607,9 @@
         }
       }
 
-      const isVisualReportGoal = /(report|dashboard|deck|slide|presentation|visual|smartart|smart\s*art|diagram|flowchart|process|timeline|pillars|roadmap|chart|graph|kpi|executive|fascinat)/i.test(userPrompt);
+      const isRawConsolidation = /(consolidat|dont\s+do\s+any\s+analysis|don't\s+do\s+any\s+analysis|without\s+(?:any\s+)?analysis|put.*in\s+one\s+shee)/i.test(userPrompt);
+      const isVisualReportGoal = /(dashboard|deck|slide|presentation|visual|smartart|smart\s*art|diagram|flowchart|process|timeline|pillars|roadmap|chart|graph|kpi|executive|fascinat)/i.test(userPrompt)
+        || (/\breport\b/i.test(userPrompt) && !isRawConsolidation);
       const MAX_AGENT_TURNS = isVisualReportGoal ? 15 : 12;
       const activeHostTools = getToolsForCurrentHost(userPrompt);
       let turn = 0;
@@ -10813,10 +11739,10 @@
                   '3. Unclear intent: call `ask_user_clarification`.'
                 : 'EXCEL RULES:\n' +
                   '1. Surgical edits ONLY: update exact target cells/columns; NEVER overwrite full `usedRange.values` (wipes SUBTOTAL/SUMIF/TEXT formulas), NEVER change untouched columns or call `format_excel_range` unless requested. Read `formulas` before confirming formula state.\n' +
-                  '2. External/attached data -> `read_external_workbook`; range -> `read_excel_range`; otherwise call `audit_workbook` ONCE.\n' +
-                  '3. ITC Books vs 2B / Match IDs -> ALWAYS call `reconcile_itc_books_vs_2b` directly (`assignMatchIds:true` or `matchIdsOnly:true`).\n' +
+                  '2. External/open workbooks -> call `list_all_workbooks` first, or `read_external_workbook` / `consolidate_workbooks_or_sheets`; range -> `read_excel_range`; otherwise call `audit_workbook` ONCE.\n' +
+                  '3. Combining/consolidating multiple sheets or open workbooks -> ALWAYS call `consolidate_workbooks_or_sheets` directly (copies 100% of real rows/columns & dates locally with 0 hallucination; DO NOT build a KPI dashboard/charts unless asked for analysis/dashboard). ITC Books vs 2B / Match IDs -> call `reconcile_itc_books_vs_2b` directly.\n' +
                   '4. Multi-sheet -> `read_multiple_sheets_compact`; Pivots -> `create_pivot_table`/`configure_pivot_table`; Dashboards -> `excel_build_visual_dashboard`/`excel_insert_smartart_diagram`.\n' +
-                  '5. Keep `execute_custom_officejs` column-targeted and return compact counts only.')
+                  '5. In `execute_custom_officejs` (`context`, `Excel`, `hub` in scope): NEVER use `.usedRange` property or bare `.getRange()`—always call `getUsedRangeOrNullObject()`. Use `await hub.fetchSheetValues(wb, sheet)` to read external workbooks locally.')
           }
         ]
       });
@@ -10958,13 +11884,13 @@
           const toolResponseParts = [];
           for (const fc of functionCalls) {
             const isWebTool = fc.name === 'google_web_search' || fc.name === 'fetch_web_page_or_api';
-            const rawAddrArg = String(fc.args?.rangeAddress || fc.args?.sourceRangeAddress || '');
+            const rawAddrArg = String(fc.args?.rangeAddress || fc.args?.address || fc.args?.range || fc.args?.sourceRangeAddress || '');
             const parsedTargetDisp = rawAddrArg ? extractSheetAndCleanAddress(fc.args?.sheetName, rawAddrArg) : null;
             const sheetPrefix = parsedTargetDisp && parsedTargetDisp.sheetName
               ? `${parsedTargetDisp.sheetName}!`
               : (fc.args?.sheetName ? `${fc.args.sheetName}!` : '');
             const cleanAddrDisp = parsedTargetDisp ? parsedTargetDisp.cleanAddress : rawAddrArg;
-            const rawTarget = fc.args?.workbookName || fc.args?.query || fc.args?.url || fc.args?.pivotTableName || (sheetPrefix + cleanAddrDisp) || (fc.args?.writes ? `${fc.args.writes.length} ranges` : 'active sheet');
+            const rawTarget = fc.args?.workbookName || fc.args?.outputSheetName || fc.args?.query || fc.args?.url || fc.args?.pivotTableName || (sheetPrefix + cleanAddrDisp) || (fc.args?.writes ? `${fc.args.writes.length} ranges` : 'active sheet');
 
             updateThinkingPhase(
               isWebTool ? `Web Lookup: ${fc.name}` : `Running: ${fc.name}`,
@@ -11003,7 +11929,8 @@
                   };
                 } else {
                   const rawResult = await executeExcelTool(fc);
-                  toolResult = capToolResultSize(fc.name, rawResult, 3600);
+                  const capLimit = fc.name === 'list_all_workbooks' ? 5600 : 3600;
+                  toolResult = capToolResultSize(fc.name, rawResult, capLimit);
                 }
               }
             } catch (toolErr) {
