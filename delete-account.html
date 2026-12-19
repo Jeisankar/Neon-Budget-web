@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Account &amp; Data Deletion - Neon Budget</title>
+    <link rel="icon" href="./logo.png">
+    <link rel="apple-touch-icon" href="./logo.png">
+    <style>
+        :root {
+            --text-main: #1f2937;
+            --text-light: #4b5563;
+            --bg-main: #f8fafc;
+            --bg-card: #ffffff;
+            --primary-blue: #0056b3;
+            --border-color: #e5e7eb;
+            --danger: #b91c1c;
+            --danger-bg: #fef2f2;
+            --danger-border: #fecaca;
+        }
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            line-height: 1.65;
+            color: var(--text-main);
+            background-color: var(--bg-main);
+            margin: 0;
+            padding: 0;
+        }
+        header {
+            background-color: var(--bg-card);
+            border-bottom: 1px solid var(--border-color);
+            position: sticky;
+            top: 0;
+            z-index: 1000;
+        }
+        nav {
+            max-width: 920px;
+            margin: 0 auto;
+            padding: 14px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+        .logo {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 1.35rem;
+            font-weight: 700;
+            color: var(--text-main);
+            text-decoration: none;
+        }
+        .logo:hover {
+            text-decoration: none;
+        }
+        .logo-img {
+            width: 36px;
+            height: 36px;
+            border-radius: 9px;
+            object-fit: cover;
+            border: 1px solid #0f172a;
+            background-color: #000000;
+            flex-shrink: 0;
+        }
+        .nav-links {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 18px;
+        }
+        .nav-links a {
+            text-decoration: none;
+            color: var(--text-light);
+            font-weight: 500;
+        }
+        .nav-links a:hover {
+            color: var(--primary-blue);
+        }
+        .nav-cta {
+            background-color: #111827;
+            color: #ffffff !important;
+            padding: 7px 14px;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            font-weight: 600 !important;
+        }
+        .nav-cta:hover {
+            background-color: #000000;
+            text-decoration: none !important;
+        }
+        .container {
+            max-width: 920px;
+            margin: 36px auto;
+            padding: 0 20px;
+        }
+        .card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 10px;
+            padding: 34px;
+            margin-bottom: 30px;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+        }
+        h1, h2 {
+            color: var(--text-main);
+            margin-top: 0;
+        }
+        h2 {
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 10px;
+            margin-top: 32px;
+            margin-bottom: 18px;
+            font-size: 1.28rem;
+        }
+        a {
+            color: var(--primary-blue);
+            text-decoration: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        code {
+            background-color: #f1f5f9;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.88em;
+        }
+        ol {
+            padding-left: 22px;
+        }
+        li {
+            margin-bottom: 10px;
+        }
+        .meta-box {
+            background-color: #f8fafc;
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 14px 18px;
+            margin-bottom: 20px;
+            font-size: 0.95rem;
+        }
+        .box {
+            background-color: var(--danger-bg);
+            border: 1px solid var(--danger-border);
+            border-radius: 8px;
+            padding: 20px;
+            margin-top: 16px;
+        }
+        label {
+            display: block;
+            font-weight: 600;
+            margin-bottom: 6px;
+        }
+        input[type="email"] {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            font-size: 1rem;
+            margin-bottom: 12px;
+            background-color: #ffffff;
+            color: var(--text-main);
+        }
+        button {
+            background-color: var(--danger);
+            color: #ffffff;
+            border: none;
+            padding: 10px 18px;
+            border-radius: 6px;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        button:hover {
+            background-color: #991b1b;
+        }
+        #status {
+            margin-top: 10px;
+            color: var(--primary-blue);
+            font-size: 0.92rem;
+            font-weight: 500;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 16px;
+            font-size: 0.95rem;
+        }
+        th, td {
+            border: 1px solid var(--border-color);
+            padding: 12px;
+            text-align: left;
+            vertical-align: top;
+        }
+        th {
+            background-color: #f8fafc;
+        }
+        .footer {
+            text-align: center;
+            padding: 28px 20px;
+            color: var(--text-light);
+            font-size: 0.9rem;
+            border-top: 1px solid var(--border-color);
+            background-color: var(--bg-card);
+        }
+    </style>
+</head>
+<body>
+
+    <header>
+        <nav>
+            <a href="./index.html#home" class="logo">
+                <img src="./logo.png" alt="Neon Budget logo" class="logo-img">
+                <span>Neon Budget</span>
+            </a>
+            <div class="nav-links">
+                <a href="./index.html#home">Home</a>
+                <a href="./privacy-policy.html">Privacy Policy</a>
+                <a href="./delete-account.html">Delete Account</a>
+                <a href="https://play.google.com/store/apps/details?id=com.neonbudget.com" target="_blank" rel="noopener noreferrer" class="nav-cta">Google Play</a>
+            </div>
+        </nav>
+    </header>
+
+    <div class="container">
+        <section class="card">
+            <h1>Account &amp; Data Deletion &mdash; Neon Budget</h1>
+            <div class="meta-box">
+                <strong>Application:</strong> Neon Budget (<code>com.neonbudget.com</code>)<br />
+                <strong>Google Play Store:</strong> <a href="https://play.google.com/store/apps/details?id=com.neonbudget.com" target="_blank" rel="noopener noreferrer">Neon Budget on Google Play</a><br />
+                <strong>Developer Contact:</strong> <a href="mailto:support@neonbudget.in">support@neonbudget.in</a>
+            </div>
+            <p>
+                You may permanently unlink your account and request deletion of associated personal data at any time using
+                either the immediate in-app procedure or the external web/email deletion process below.
+            </p>
+
+            <h2>Option 1: Immediate In-App Account &amp; Cache Deletion</h2>
+            <ol>
+                <li>Open <strong>Neon Budget</strong> on your Android device.</li>
+                <li>Navigate to the <strong>Config</strong> tab &rarr; <strong>Privacy &amp; Account</strong> &rarr; <strong>Delete Account &amp; Data</strong>.</li>
+                <li>Confirm deletion to revoke Google OAuth authorization, log out of your RevenueCat session, and immediately erase all locally cached transactions, categories, budgets, spreadsheet IDs, and preferences from the device.</li>
+            </ol>
+
+            <h2>Option 2: Request Complete Server Profile Deletion via Web / Email</h2>
+            <p>
+                If you have already uninstalled Neon Budget, or if you wish to have your <strong>RevenueCat</strong> subscriber profile
+                (<code>appUserID</code>, email address, and display name) permanently deleted, submit a deletion request below:
+            </p>
+
+            <div class="box">
+                <label for="user-email">Google Account Email Associated with Neon Budget</label>
+                <input id="user-email" type="email" placeholder="you@gmail.com" />
+                <button type="button" onclick="requestDeletion()">Open Deletion Request Email</button>
+                <div id="status"></div>
+                <p style="margin-bottom:0; margin-top:12px; font-size:0.92rem; color:#4b5563;">
+                    Alternatively, send an email to <a href="mailto:support@neonbudget.in?subject=Neon%20Budget%20Account%20%26%20Data%20Deletion%20Request">support@neonbudget.in</a>
+                    with the subject line <code>Neon Budget Account &amp; Data Deletion Request</code> and include the Google email address linked to your account.
+                    Verified deletion requests are fulfilled within <strong>7 days</strong>.
+                </p>
+            </div>
+
+            <h2>Data Categories: Deleted vs. Retained</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Data Category</th>
+                        <th>Action Upon Deletion</th>
+                        <th>Retention Period</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>On-device app cache (transactions, categories, budgets, Sheet ID, preferences)</td>
+                        <td>Erased immediately upon confirming <strong>Delete Account &amp; Data</strong> inside the App or uninstalling the App.</td>
+                        <td>0 days (deleted immediately)</td>
+                    </tr>
+                    <tr>
+                        <td>Google Sign-In OAuth authorization</td>
+                        <td>Revoked immediately via in-app deletion or anytime through <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a>.</td>
+                        <td>0 days (revoked immediately)</td>
+                    </tr>
+                    <tr>
+                        <td>Smart Add API gateway inputs (<code>www.neonbudget.in/api/smart-add</code>)</td>
+                        <td>Not persisted on Neon Budget servers or databases (<code>Cache-Control: no-store</code>). Temporary Gemini API abuse-monitoring logs are governed by Google’s Terms &amp; Privacy Policy.</td>
+                        <td>0 days on Neon Budget servers</td>
+                    </tr>
+                    <tr>
+                        <td>RevenueCat subscriber profile (<code>appUserID</code>, <code>$email</code>, <code>$displayName</code>)</td>
+                        <td>Logged out immediately in-app and permanently deleted from RevenueCat upon web/email deletion request.</td>
+                        <td>Deleted within 7 days of request</td>
+                    </tr>
+                    <tr>
+                        <td>Personal budget Google Sheet in Google Drive</td>
+                        <td>Remains exclusively in your personal Google Drive under your sole ownership so your financial history is not lost unexpectedly. Delete it anytime in Google Drive.</td>
+                        <td>Controlled solely by you in Google Drive</td>
+                    </tr>
+                    <tr>
+                        <td>Google Play purchase &amp; billing records</td>
+                        <td>Transaction and tax records may be retained by Google Play and payment processors as mandated by applicable tax, accounting, or fraud-prevention regulations.</td>
+                        <td>As required by applicable law</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <p style="margin-top:24px;">
+                <a href="./privacy-policy.html">&larr; Review the Full Neon Budget Privacy Policy</a>
+            </p>
+        </section>
+    </div>
+
+    <footer class="footer">
+        &copy; 2026 Neon Budget. All Rights Reserved. &bull;
+        <a href="./index.html#home">Home</a> &bull;
+        <a href="./privacy-policy.html">Privacy Policy</a> &bull;
+        <a href="./delete-account.html">Delete Account &amp; Data</a> &bull;
+        <a href="https://play.google.com/store/apps/details?id=com.neonbudget.com" target="_blank" rel="noopener noreferrer">Google Play</a>
+    </footer>
+
+    <script>
+        function requestDeletion() {
+            var emailInput = document.getElementById('user-email').value.trim();
+            var accountLine = emailInput ? ('Google Account Email: ' + emailInput) : 'Google Account Email: [enter your Gmail address]';
+            var subject = encodeURIComponent('Neon Budget Account & Data Deletion Request');
+            var body = encodeURIComponent(
+                'Hello Neon Budget Support,\n\n' +
+                'Please permanently delete my Neon Budget / RevenueCat customer profile and associated personal data (App User ID, email, and display name).\n\n' +
+                accountLine + '\n\n' +
+                'Thank you.'
+            );
+            window.location.href = 'mailto:support@neonbudget.in?subject=' + subject + '&body=' + body;
+            document.getElementById('status').textContent = 'Opening your email client with a pre-filled deletion request to support@neonbudget.in...';
+        }
+    </script>
+
+</body>
+</html>
